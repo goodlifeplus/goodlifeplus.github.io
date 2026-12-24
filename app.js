@@ -122,10 +122,10 @@ const screens = {
     const log = await rpc("stock_log"), kinds = { count: "נספר", extra: "נוסף לספירה", receipt: "משלוח" };
     if (!log.length) return [note("עוד אין ספירות או משלוחים.")];
     return [el("p", { className: "muted", textContent: "רק מכאן אפשר למחוק. לעובדות אין אפשרות כזאת." }), list(log, r => {
-      const row = entry(r.name, `${[r.who, `${short(r.at)} ${r.at.slice(11, 16)}`, r.barcode].filter(Boolean).join(" · ")}`, [[kinds[r.kind], plain.format(r.qty)]]);
+      const row = entry(r.name, `${[r.who, r.place, `${short(r.at)} ${r.at.slice(11, 16)}`, r.barcode].filter(Boolean).join(" · ")}`, [[kinds[r.kind], plain.format(r.qty)]]);
       row.append(el("button", { type: "button", className: "delete", textContent: "מחיקה", onclick: async e => {
         const what = { count: "הספירה", extra: "התוספת לספירה", receipt: "המשלוח" }[r.kind];
-        if (!confirm(`למחוק את ${what}?\n${r.name}, כמות ${plain.format(r.qty)}${r.kind === "count" ? "\nאם יש ספירה קודמת של המוצר, המלאי יחזור לפיה. אם אין, צריך לספור אותו שוב." : ""}`)) return;
+        if (!confirm(`למחוק את ${what}?\n${r.name}, כמות ${plain.format(r.qty)}${r.kind === "count" ? "\nמה שאחרים הוסיפו לספירה נשאר. אם לא נשארה אף ספירה, צריך לספור את המוצר שוב." : ""}`)) return;
         e.target.disabled = true;
         try { const x = await rpc("stock_delete", { p_id: r.id }); message(x.error ? "זה כבר נמחק." : `נמחק: ${r.name}, ${plain.format(r.qty)}`, !x.error); draw(true); }
         catch (err) { e.target.disabled = false; if (!err.quiet) message(err.message); }
@@ -186,7 +186,9 @@ $("range").onchange = () => { if (!$("from").value || !$("to").value) return; if
 $("range").onclick = e => { const n = Number(e.target.dataset.days); if (!n) return; $("to").value = iso(new Date()); $("from").value = shift($("to").value, 1 - n); draw(); };
 $("filters").onchange = () => draw();
 let pick = 0;
-function clearPicked() { pick++; $("picked").classList.remove("missing"); $("picked").hidden = true; $("picked").textContent = ""; }
+function clearPicked() { pick++; $("picked").classList.remove("missing"); $("picked").hidden = true; $("picked").textContent = ""; countButtons(null); }
+/** The blue button counts an item, or adds to it when it was already counted. Replacing is a separate button. */
+function countButtons(status) { const had = Boolean(status) && status.counted !== null; $("countButton").value = had ? "add" : "count"; $("countButton").textContent = had ? "ספירה ממקום נוסף: להוסיף" : "ספירה: זה מה שיש לי עכשיו"; $("replaceButton").hidden = !had; }
 /** Shows which product the barcode belongs to, with its price, cost and stock. */
 async function showPicked() {
   clearPicked();
@@ -200,10 +202,11 @@ async function showPicked() {
     const found = await get(`items?select=barcode,name,supplier_id,cost,sale_price&barcode=in.(${encodeURIComponent(wanted.map(b => `"${b}"`).join(","))})`);
     const item = found.find(i => i.barcode === code) || found[0];
     if (!item) return ($("picked").classList.add("missing"), show(el("div", { className: "name big", textContent: "מוצר לא נמצא" }), el("div", { textContent: `הברקוד: ${code}. אפשר לסרוק שוב או להקליד את הברקוד.` })));
-    const [supplier, stock] = await Promise.all([item.supplier_id === null ? [] : get(`suppliers?select=name&id=eq.${item.supplier_id}`), rpc("stock_now")]);
+    const [supplier, stock, status] = await Promise.all([item.supplier_id === null ? [] : get(`suppliers?select=name&id=eq.${item.supplier_id}`), rpc("stock_now"), rpc("owner_count_status", { p_barcode: item.barcode })]);
+    if (mine === pick) countButtons(status);
     const now = stock.find(s => s.barcode === item.barcode);
     show(el("div", { className: "name big", textContent: item.name }), el("div", { className: "muted", textContent: [item.barcode, supplier[0]?.name].filter(Boolean).join(" · ") }),
-      facts([["מחיר", item.sale_price > 0 ? money(item.sale_price) : "לא רשום"], ["עלות", item.cost > 0 ? money(item.cost) : "לא רשומה"], ["במלאי", now ? plain.format(now.stock) : "עוד לא נספר"]]));
+      facts([["מחיר", item.sale_price > 0 ? money(item.sale_price) : "לא רשום"], ["עלות", item.cost > 0 ? money(item.cost) : "לא רשומה"], ["במלאי", now ? plain.format(now.stock) : "עוד לא נספר"], ...(status.counted > 0 ? [["נספר", plain.format(status.counted)]] : [])]));
   } catch (err) { if (mine === pick) { clearPicked(); if (!err.quiet) message(err instanceof TypeError ? "אין חיבור לאינטרנט. כדאי לנסות שוב." : err.message); } }
 }
 $("barcode").onchange = showPicked; $("barcode").oninput = clearPicked;
@@ -212,13 +215,16 @@ $("stop").onclick = () => scanner.stop();
 $("receive").onsubmit = async e => {
   e.preventDefault(); const button = e.submitter; if (button) button.disabled = true;
   try {
-    const counting = !button || button.value === "count";
-    const qty = Number($("qty").value), r = await rpc(counting ? "owner_count" : "receive_goods", { p_barcode: $("barcode").value, p_qty: qty });
+    const mode = button ? button.value : $("countButton").value, counting = mode !== "receive";
+    if (mode === "replace" && !confirm("להחליף את כל מה שנספר עד עכשיו במוצר הזה בכמות שרשמת?")) { button.disabled = false; return; }
+    const qty = Number($("qty").value), r = await rpc(counting ? "owner_count" : "receive_goods", { p_barcode: $("barcode").value, p_qty: qty, ...(counting ? { p_mode: mode } : {}) });
+    if (r.error === "counted") { await showPicked(); if (button) button.disabled = false; return message(`${r.name} כבר נספר: ${plain.format(r.counted)}. לבחור למטה: להוסיף או להחליף.`); }
     const errors = { not_found: "הברקוד לא נמצא בקטלוג.", not_counted: `${r.name || "המוצר"} עוד לא נספר. צריך לרשום כמה יש עכשיו, וללחוץ על הכפתור הכחול "ספירה".`, bad_qty: "הכמות לא תקינה." };
-    if (r.error) message(errors[r.error] || "לא נשמר."); else { $("receive").reset(); clearPicked(); message(`${counting ? "נספר" : "נוסף למלאי"}: ${r.name}, ${plain.format(qty)}`, true); draw(true); }
+    if (r.error) message(errors[r.error] || "לא נשמר."); else { $("receive").reset(); clearPicked(); message(counting ? `נשמר: ${r.name}, נספרו ביחד ${plain.format(r.counted)}` : `נוסף למלאי: ${r.name}, ${plain.format(qty)}`, true); draw(true); }
   } catch (err) { if (!err.quiet) message(err.status ? err.message : "אין חיבור, ולא בטוח שנשמר. כדאי לבדוק ברשימה לפני שמנסים שוב."); }
   if (button) button.disabled = false;
 };
+$("restart").onclick = async () => { if (!confirm("להתחיל ספירה חדשה?\nהמלאי נשאר כמו שהוא, וכל מוצר יתעדכן כשסופרים אותו שוב.")) return; try { await rpc("count_restart"); message("אפשר להתחיל לספור. הספירה הבאה של כל מוצר תתחיל מאפס.", true); } catch (err) { if (!err.quiet) message(err.message); } };
 $("link").textContent = new URL("count.html", location.href).href;
 $("addWorker").onsubmit = async e => {
   e.preventDefault();

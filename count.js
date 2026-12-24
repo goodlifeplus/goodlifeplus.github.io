@@ -12,10 +12,17 @@ function fill(data) {
   item = data;
   const had = data.counted !== null;
   $("name").textContent = data.name; $("code").textContent = data.barcode;
-  $("before").hidden = $("add").hidden = !had;
-  $("save").textContent = had ? "להחליף את הספירה הקודמת" : "שמירה";
-  if (had) $("before").textContent = `כבר נספר: ${Number(data.counted)} (${data.who || "במחשב"}, ${data.at.slice(8, 10)}.${data.at.slice(5, 7)} ${data.at.slice(11, 16)})`;
+  $("before").hidden = !had; sum();
+  $("save").textContent = had ? "להוסיף לספירה" : "שמירה";
+  if (had) $("before").textContent = `כבר נספר: ${Number(data.counted)}. הכמות החדשה תתווסף. (${[data.who, data.place].filter(Boolean).join(", ")}, ${data.at.slice(8, 10)}.${data.at.slice(5, 7)} ${data.at.slice(11, 16)})`;
   show("item");
+}
+
+/** Shows what the total will be, for an item that was already counted. */
+function sum() {
+  const add = $("qty").value;
+  $("total").hidden = !item || item.counted === null || add === "";
+  if (!$("total").hidden) $("total").textContent = `ביחד: ${Number(item.counted)} + ${Number(add)} = ${Number((Number(item.counted) + Number(add)).toFixed(3))}`;
 }
 
 async function open(barcode) {
@@ -27,14 +34,14 @@ async function open(barcode) {
   } catch (e) { explain(e); }
 }
 
-async function save(mode) {
+async function save() {
   if (busy || !$("qtyForm").reportValidity()) return;
   busy = true;
   try {
-    const data = await rpc("count_save", { p_barcode: item.barcode, p_qty: Number($("qty").value), p_mode: mode, p_seen: item.seen });
-    if (data.error === "changed") { fill(data); message("המוצר נספר עכשיו גם בטלפון אחר. לבחור: להחליף או להוסיף."); }
+    const data = await rpc("count_save", { p_barcode: item.barcode, p_qty: Number($("qty").value), p_mode: "add", p_seen: item.seen, p_place: $("place").value });
+    if (data.error === "changed") { fill(data); message("המוצר נספר עכשיו גם בטלפון אחר. אם זה מקום אחר, ללחוץ שוב כדי להוסיף."); }
     else if (data.error) message("לא נשמר. כדאי לבדוק את הכמות ולנסות שוב.");
-    else { $("done").textContent = ++done; message(`נשמר: ${data.name}, ${Number(data.counted)}`, true); home(); }
+    else { $("done").textContent = ++done; message(`נשמר: ${data.name}, סה״כ ${Number(data.counted)}`, true); home(); }
   } catch (e) { explain(e); if (!e.status) message("אין חיבור, ולא בטוח שנשמר. לסרוק שוב את המוצר ולבדוק."); }
   busy = false;
 }
@@ -42,8 +49,9 @@ async function save(mode) {
 $("scan").onclick = () => scanner.start(open);
 $("stop").onclick = () => scanner.stop();
 $("back").onclick = () => { message(""); home(); };
-$("add").onclick = () => save("add");
-$("qtyForm").onsubmit = e => { e.preventDefault(); save("replace"); };
+$("qty").oninput = sum;
+$("place").value = session.get("place"); $("place").onchange = () => session.set("place", $("place").value);
+$("qtyForm").onsubmit = e => { e.preventDefault(); save(); };
 $("whoForm").onsubmit = async e => {
   e.preventDefault(); message("");
   try {
