@@ -4,6 +4,23 @@ const el = (tag, props = {}, ...children) => { const e = Object.assign(document.
 const memory = { get(k) { try { return localStorage.getItem(k) || ""; } catch { return ""; } },
   set(k, v) { try { v ? localStorage.setItem(k, v) : localStorage.removeItem(k); } catch { /* private mode */ } } };
 
+// The sign-in lives only in the open page: closing the page signs out.
+const session = { get(k) { try { return sessionStorage.getItem(k) || ""; } catch { return ""; } },
+  set(k, v) { try { v ? sessionStorage.setItem(k, v) : sessionStorage.removeItem(k); } catch { /* private mode */ } } };
+/** Also signs out after 15 minutes without a touch, or awayMinutes in another app. Returns a check for use at page load. */
+function autoSignOut(signedIn, leave, awayMinutes) {
+  const older = (key, minutes) => Number(session.get(key)) > 0 && Date.now() - Number(session.get(key)) > minutes * 60000;
+  const expired = () => Boolean(signedIn()) && (older("left", awayMinutes) || older("used", 15));
+  const used = () => { if (!expired()) session.set("used", String(Date.now())); };
+  const check = () => { if (expired()) leave("לא היה שימוש כמה דקות, אז התנתקת. צריך להיכנס שוב."); };
+  for (const type of ["pointerdown", "keydown", "input"]) document.addEventListener(type, () => { check(); used(); }, true);
+  document.addEventListener("visibilitychange", () => { if (document.hidden) session.set("left", String(Date.now())); else { check(); session.set("left", ""); } });
+  setInterval(check, 20000);
+  const atLoad = expired();
+  session.set("left", "");  // a reload also marks the page as left
+  return () => atLoad;
+}
+
 function message(text, good) { const m = $("msg"); m.textContent = text; m.className = good ? "good" : "bad"; m.hidden = !text; }
 
 /** Calls the server. Throws an Error with .status (0 = no connection). */

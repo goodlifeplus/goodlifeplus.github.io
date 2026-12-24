@@ -11,12 +11,15 @@ const TITLES = { today: "מכירות", items: "מוצרים", suppliers: "ספ�
 let access = "", expires = 0, refreshing = null, tab = "today", turn = 0;
 
 // ---- sign in ----
-function keep(session) { access = session.access_token; expires = Date.now() + (session.expires_in - 60) * 1000; memory.set("refresh", session.refresh_token); }
-function signedOut(text) { turn++; clearPicked(); $("receive").reset(); scanner.stop(); access = ""; expires = 0; memory.set("refresh", ""); $("logout").hidden = true; $("login").reset(); $("title").textContent = "כניסה"; $("app").hidden = $("nav").hidden = true; $("login").hidden = false; $("view").textContent = ""; message(text || ""); }
+let era = 0;  // goes up at every sign-out, so an answer that arrives late cannot sign in again
+function keep(s) { access = s.access_token; expires = Date.now() + (s.expires_in - 60) * 1000; session.set("refresh", s.refresh_token); if (!session.get("used")) session.set("used", String(Date.now())); }
+function signedOut(text) { turn++; era++; refreshing = null;  clearPicked(); $("receive").reset(); scanner.stop(); access = ""; expires = 0; session.set("refresh", ""); session.set("used", ""); $("logout").hidden = true; $("login").reset(); $("title").textContent = "כניסה"; $("app").hidden = $("nav").hidden = true; $("login").hidden = false; $("view").textContent = ""; message(text || ""); }
 async function token() {
   if (access && Date.now() < expires) return access;
-  refreshing ??= request("/auth/v1/token?grant_type=refresh_token", { refresh_token: memory.get("refresh") }).then(keep).finally(() => { refreshing = null; });
-  try { await refreshing; } catch (e) { if (e.status) { signedOut("צריך להיכנס שוב."); e.quiet = true; } throw e; }
+  const mine = era, gone = () => Object.assign(new Error(""), { quiet: true });
+  if (!session.get("refresh")) throw gone();
+  refreshing ??= request("/auth/v1/token?grant_type=refresh_token", { refresh_token: session.get("refresh") }).then(s => { if (mine === era) keep(s); }).finally(() => { if (mine === era) refreshing = null; });
+  try { await refreshing; if (mine !== era) throw gone(); } catch (e) { if (mine !== era) throw gone(); if (e.status) { signedOut("צריך להיכנס שוב."); e.quiet = true; } throw e; }
   return access;
 }
 const rpc = async (name, args = {}) => request("/rest/v1/rpc/" + name, args, await token());
@@ -149,7 +152,17 @@ $("login").onsubmit = async e => {
   try { keep(await request("/auth/v1/token?grant_type=password", { email: $("email").value.trim(), password: $("password").value })); $("password").value = ""; start(); }
   catch (err) { message(err.status === 400 ? "המייל או הסיסמה לא נכונים." : err.message); }
 };
-$("logout").onclick = async () => { try { await request("/auth/v1/logout?scope=local", {}, await token()); } catch { /* signed out here anyway */ } signedOut(); };
+/** Signs out here at once, then tells the server to cancel the sign-in. */
+async function signOut(text) {
+  let old = Date.now() < expires ? access : ""; const saved = session.get("refresh");
+  signedOut(text);
+  try {
+    if (!old && saved) old = (await request("/auth/v1/token?grant_type=refresh_token", { refresh_token: saved })).access_token;
+    if (old) await request("/auth/v1/logout?scope=local", {}, old);
+  } catch { /* no connection: this phone is signed out anyway */ }
+}
+$("logout").onclick = () => signOut();
+const expired = autoSignOut(() => session.get("refresh"), signOut, 5);
 $("nav").onclick = e => { const t = e.target.dataset.tab; if (!t) return; if (tab === "today" && t !== "today" && $("from").value === $("to").value) { $("to").value = iso(new Date()); $("from").value = shift($("to").value, -29); } if (t === "today" && tab !== "today") $("from").value = $("to").value = iso(new Date()); tab = t; scrollTo(0, 0); draw(); };
 $("range").onsubmit = e => e.preventDefault();
 $("range").onchange = () => { if (!$("from").value || !$("to").value) return; if (tab === "today") $("to").value = $("from").value; if ($("from").value > $("to").value) return message("התאריך הראשון צריך להיות לפני השני."); draw(); };
@@ -200,5 +213,7 @@ $("addWorker").onsubmit = async e => {
 };
 $("copy").onclick = async () => { try { await navigator.clipboard.writeText($("link").textContent); message("הקישור הועתק.", true); } catch { message("לא הועתק. אפשר ללחוץ לחיצה ארוכה על הקישור."); } };
 
-if (memory.get("refresh")) token().then(start, e => { if (!e.quiet) { signedOutKeep(e.message); } }); else signedOut();
+memory.set("refresh", "");  // older versions kept the sign-in after closing
+if (expired()) signOut("צריך להיכנס שוב.");
+else if (session.get("refresh")) token().then(start, e => { if (!e.quiet) { signedOutKeep(e.message); } }); else signedOut();
 function signedOutKeep(text) { message(text); $("view").replaceChildren(el("button", { type: "button", className: "wide", textContent: "לנסות שוב", onclick: () => location.reload() })); $("app").hidden = false; $("range").hidden = true; }

@@ -1,9 +1,9 @@
 "use strict";
-let token = memory.get("countToken"), who = memory.get("countWho"), item = null, done = 0, busy = false;
+let token = session.get("countToken"), who = session.get("countWho"), item = null, done = 0, busy = false;
 
 const show = id => { for (const s of ["who", "find", "item"]) $(s).hidden = s !== id; };
 const rpc = (name, args) => request("/rest/v1/rpc/" + name, { p_token: token, ...args });
-function leave(text) { scanner.stop(); token = who = ""; memory.set("countToken", ""); memory.set("countWho", ""); item = null; done = 0; $("done").textContent = 0; $("whoForm").reset(); show("who"); message(text || ""); }
+function leave(text) { scanner.stop(); token = who = ""; session.set("countToken", ""); session.set("countWho", ""); session.set("used", ""); item = null; done = 0; $("done").textContent = 0; $("whoForm").reset(); show("who"); message(text || ""); }
 const explain = e => e.status === 401 || e.status === 403 ? leave("הכניסה נסגרה. אפשר לנסות להיכנס שוב, או לפנות למנהל החנות.") : message(e.message);
 
 function home() { item = null; $("me").textContent = who; $("text").value = ""; $("results").textContent = ""; show("find"); }
@@ -50,10 +50,12 @@ $("whoForm").onsubmit = async e => {
     const r = await request("/rest/v1/rpc/worker_login", { p_username: $("whoName").value, p_password: $("password").value });
     const errors = { bad_login: "שם המשתמש או הסיסמה לא נכונים.", locked: "הכניסה שלך נעולה כרגע.", wait: "היו יותר מדי ניסיונות. אפשר לנסות שוב בעוד 5 דקות." };
     if (r.error) return message(errors[r.error]);
-    token = r.token; who = r.username; memory.set("countToken", token); memory.set("countWho", who); $("password").value = ""; home();
+    token = r.token; who = r.username; session.set("countToken", token); session.set("countWho", who); session.set("used", String(Date.now())); $("password").value = ""; home();
   } catch (err) { message(err.message); }
 };
-$("logout").onclick = async () => { const old = token; leave(); try { await request("/rest/v1/rpc/worker_logout", { p_token: old }); } catch { /* signed out here anyway */ } };
+async function signOut(text) { const old = token; leave(text); try { await request("/rest/v1/rpc/worker_logout", { p_token: old }); } catch { /* signed out here anyway */ } }
+$("logout").onclick = () => signOut();
+const expired = autoSignOut(() => token, signOut, 15);
 $("typeForm").onsubmit = async e => {
   e.preventDefault(); scanner.stop(); message("");
   const text = $("text").value.trim();
@@ -65,4 +67,5 @@ $("typeForm").onsubmit = async e => {
     if (!items.length) message("לא נמצא מוצר בשם הזה.");
   } catch (err) { explain(err); }
 };
-if (token) home(); else show("who");
+memory.set("countToken", ""); memory.set("countWho", "");  // older versions kept the sign-in after closing
+if (expired()) signOut("צריך להיכנס שוב."); else if (token) home(); else show("who");
