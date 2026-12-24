@@ -2,7 +2,7 @@
 body{margin:0;background:#f6f6f3;color:#1d1d1b;font:17px/1.45 "Segoe UI",Arial,sans-serif;padding-bottom:84px}
 main{max-width:640px;margin:auto;padding:14px}h1{font-size:22px;margin:4px 0 12px}h2{font-size:17px;margin:0 0 10px}
 .card{background:#fff;border:1px solid #e2e1dc;border-radius:14px;padding:14px;margin-bottom:12px}
-.muted{color:#5d5c57;font-size:14px}.name{font-weight:700}.big{font-size:22px}
+.muted{color:#5d5c57;font-size:14px}.name{font-weight:700}.big{font-size:26px;line-height:1.25}
 label{display:block;color:#5d5c57;font-size:15px;margin-bottom:10px}
 input,select{width:100%;min-width:0;font:inherit;padding:11px;margin-top:3px;border:1px solid #c9c8c1;border-radius:10px;background:#fff;color:#1d1d1b}
 button{font:inherit;font-weight:600;padding:12px 16px;border:0;border-radius:10px;background:#1f5fae;color:#fff;cursor:pointer}
@@ -18,9 +18,11 @@ button.wide{width:100%;margin-top:8px}button.second{background:#e4eefb;color:#1d
 .axis{display:flex;gap:2px;direction:ltr;font-size:11px;color:#5d5c57}.axis span{flex:1;text-align:center}
 nav{position:fixed;inset:auto 0 0 0;background:#fff;border-top:1px solid #e2e1dc;display:flex;padding:6px 4px calc(6px + env(safe-area-inset-bottom))}
 nav button{flex:1 1 auto;padding:12px 1px;background:none;color:#1d1d1b;font-size:14px;white-space:nowrap;font-weight:400}nav button[aria-current]{background:#e4eefb;font-weight:700}
-#msg{border-radius:10px;padding:11px;margin-bottom:12px}#msg.good{background:#e6f4e8}#msg.bad{background:#fbe6e3}
+#msg{border-radius:10px;padding:11px;margin-bottom:12px}#msg.good{background:#e6f4e8}#msg.bad{background:#fbe6e3;color:#8f1d12;font-weight:600}
 .warn{background:#fff7e0;border-radius:10px;padding:10px;margin:10px 0}
 video{width:100%;max-height:45vh;object-fit:cover;border-radius:10px;background:#000;margin-top:8px}
 .head{display:flex;justify-content:space-between;align-items:center;min-height:44px}.head button{padding:8px 14px}
 .brand{margin:4px 0 0;color:#1f5fae;font-weight:700}
 .qty{font-size:30px;text-align:center}.link{direction:ltr;word-break:break-all;font-size:13px}
+.picked{background:#e4eefb;border-radius:10px;padding:12px;margin-top:2px}
+.picked.missing{background:#fbe6e3;color:#8f1d12}

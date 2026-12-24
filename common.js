@@ -21,7 +21,11 @@ async function request(path, body, token) {
 
 /** Barcode scanning with the phone camera. Uses the phone's own reader, or zxing where there is none (iPhone). */
 const scanner = {
-  stream: null, reader: null, timer: null, active: false,
+  stream: null, reader: null, timer: null, active: false, audio: null,
+  beep() {
+    if (navigator.vibrate) navigator.vibrate(80);
+    try { const o = this.audio.createOscillator(), g = this.audio.createGain(); o.frequency.value = 1000; g.gain.value = 0.15; o.connect(g).connect(this.audio.destination); o.start(); o.stop(this.audio.currentTime + 0.12); } catch { /* no sound */ }
+  },
   stop() {
     this.active = false; clearInterval(this.timer); this.timer = null;
     if (this.reader) { this.reader.reset(); this.reader = null; }
@@ -32,8 +36,9 @@ const scanner = {
     message("");
     if (!navigator.mediaDevices) return message("המצלמה לא זמינה כאן. אפשר להקליד את הברקוד.");
     this.stop(); this.active = true; $("camera").hidden = false;
+    try { this.audio ??= new AudioContext(); this.audio.resume(); } catch { /* no sound */ }  // phones allow sound only from a tap
     const video = $("video"), want = { video: { facingMode: "environment", width: { ideal: 1280 } } };
-    const found = code => { if (!this.active) return; this.stop(); if (navigator.vibrate) navigator.vibrate(80); onCode(code); };
+    const found = code => { if (!this.active) return; this.stop(); this.beep(); onCode(/^0\d{12}$/.test(code) ? code.slice(1) : code); };  // some phones add a 0 to 12-digit codes; the search tries both
     try {
       const formats = "BarcodeDetector" in window ? await BarcodeDetector.getSupportedFormats() : [];
       if (formats.includes("ean_13")) {

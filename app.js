@@ -12,7 +12,7 @@ let access = "", expires = 0, refreshing = null, tab = "today", turn = 0;
 
 // ---- sign in ----
 function keep(session) { access = session.access_token; expires = Date.now() + (session.expires_in - 60) * 1000; memory.set("refresh", session.refresh_token); }
-function signedOut(text) { turn++; scanner.stop(); access = ""; expires = 0; memory.set("refresh", ""); $("logout").hidden = true; $("login").reset(); $("title").textContent = "כניסה"; $("app").hidden = $("nav").hidden = true; $("login").hidden = false; $("view").textContent = ""; message(text || ""); }
+function signedOut(text) { turn++; clearPicked(); $("receive").reset(); scanner.stop(); access = ""; expires = 0; memory.set("refresh", ""); $("logout").hidden = true; $("login").reset(); $("title").textContent = "כניסה"; $("app").hidden = $("nav").hidden = true; $("login").hidden = false; $("view").textContent = ""; message(text || ""); }
 async function token() {
   if (access && Date.now() < expires) return access;
   refreshing ??= request("/auth/v1/token?grant_type=refresh_token", { refresh_token: memory.get("refresh") }).then(keep).finally(() => { refreshing = null; });
@@ -155,14 +155,36 @@ $("range").onsubmit = e => e.preventDefault();
 $("range").onchange = () => { if (!$("from").value || !$("to").value) return; if (tab === "today") $("to").value = $("from").value; if ($("from").value > $("to").value) return message("התאריך הראשון צריך להיות לפני השני."); draw(); };
 $("range").onclick = e => { const n = Number(e.target.dataset.days); if (!n) return; $("to").value = iso(new Date()); $("from").value = shift($("to").value, 1 - n); draw(); };
 $("filters").onchange = () => draw();
-$("scan").onclick = () => scanner.start(c => { $("barcode").value = c; $("qty").focus(); });
+let pick = 0;
+function clearPicked() { pick++; $("picked").classList.remove("missing"); $("picked").hidden = true; $("picked").textContent = ""; }
+/** Shows which product the barcode belongs to, with its price, cost and stock. */
+async function showPicked() {
+  clearPicked();
+  const mine = pick, code = $("barcode").value.trim().replace(/["\\]/g, "");
+  if (!code) return;
+  const show = (...parts) => { if (mine !== pick) return; $("picked").replaceChildren(...parts); $("picked").hidden = false; };
+  show(el("div", { className: "muted", textContent: "מחפש את המוצר..." }));
+  try {
+    const wanted = [...new Set([code, code.replace(/^0+/, ""), "0" + code, "00" + code])].filter(Boolean);
+    const get = async path => { const r = await fetch(CONFIG.url + "/rest/v1/" + path, { headers: { apikey: CONFIG.key, Authorization: "Bearer " + await token() } }); if (!r.ok) throw new Error("הייתה תקלה. כדאי לנסות שוב."); return r.json(); };
+    const found = await get(`items?select=barcode,name,supplier_id,cost,sale_price&barcode=in.(${encodeURIComponent(wanted.map(b => `"${b}"`).join(","))})`);
+    const item = found.find(i => i.barcode === code) || found[0];
+    if (!item) return ($("picked").classList.add("missing"), show(el("div", { className: "name big", textContent: "מוצר לא נמצא" }), el("div", { textContent: `הברקוד: ${code}. אפשר לסרוק שוב או להקליד את הברקוד.` })));
+    const [supplier, stock] = await Promise.all([item.supplier_id === null ? [] : get(`suppliers?select=name&id=eq.${item.supplier_id}`), rpc("stock_now")]);
+    const now = stock.find(s => s.barcode === item.barcode);
+    show(el("div", { className: "name big", textContent: item.name }), el("div", { className: "muted", textContent: [item.barcode, supplier[0]?.name].filter(Boolean).join(" · ") }),
+      facts([["מחיר", item.sale_price > 0 ? money(item.sale_price) : "לא רשום"], ["עלות", item.cost > 0 ? money(item.cost) : "לא רשומה"], ["במלאי", now ? plain.format(now.stock) : "עוד לא נספר"]]));
+  } catch (err) { if (mine === pick) { clearPicked(); if (!err.quiet) message(err instanceof TypeError ? "אין חיבור לאינטרנט. כדאי לנסות שוב." : err.message); } }
+}
+$("barcode").onchange = showPicked; $("barcode").oninput = clearPicked;
+$("scan").onclick = () => scanner.start(c => { $("barcode").value = c; showPicked(); });
 $("stop").onclick = () => scanner.stop();
 $("receive").onsubmit = async e => {
   e.preventDefault(); const button = e.submitter; if (button) button.disabled = true;
   try {
     const qty = Number($("qty").value), r = await rpc("receive_goods", { p_barcode: $("barcode").value, p_qty: qty });
     const errors = { not_found: "הברקוד לא נמצא בקטלוג.", not_counted: `${r.name || "המוצר"} עוד לא נספר. קודם סופרים כמה יש, ואז מוסיפים סחורה.`, bad_qty: "הכמות לא תקינה." };
-    if (r.error) message(errors[r.error] || "לא נשמר."); else { $("receive").reset(); message(`נוסף למלאי: ${r.name}, ${plain.format(qty)}`, true); draw(true); }
+    if (r.error) message(errors[r.error] || "לא נשמר."); else { $("receive").reset(); clearPicked(); message(`נוסף למלאי: ${r.name}, ${plain.format(qty)}`, true); draw(true); }
   } catch (err) { if (!err.quiet) message(err.status ? err.message : "אין חיבור, ולא בטוח שנשמר. כדאי לבדוק ברשימה לפני שמנסים שוב."); }
   if (button) button.disabled = false;
 };

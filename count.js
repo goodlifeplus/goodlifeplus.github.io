@@ -22,8 +22,8 @@ async function open(barcode) {
   message("");
   try {
     const data = await rpc("count_find", { p_barcode: barcode });
-    if (data.error) return message(`הברקוד ${barcode} לא נמצא בקטלוג.`);
-    $("qty").value = ""; fill(data); $("qty").focus();
+    if (data.error) { message(`מוצר לא נמצא. הברקוד: ${barcode}. אפשר לסרוק שוב, או להקליד למטה את שם המוצר.`); return scrollTo(0, 0); }
+    $("qty").value = ""; fill(data); $("qty").focus({ preventScroll: true }); $("item").scrollIntoView();
   } catch (e) { explain(e); }
 }
 
