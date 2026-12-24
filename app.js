@@ -7,7 +7,7 @@ const iso = d => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOStri
 const shift = (day, n) => { const d = new Date(day + "T12:00:00"); d.setDate(d.getDate() + n); return iso(d); };
 const short = day => `${day.slice(8, 10)}.${day.slice(5, 7)}`;
 const WEEKDAYS = ["ראשון", "שני", "שלישי", "רביעי", "חמישי", "שישי", "שבת"];
-const TITLES = { today: "מכירות", items: "מוצרים", suppliers: "ספקים", unsold: "מוצרים שלא נמכרו", stock: "מלאי", workers: "עובדות" };
+const TITLES = { today: "מכירות", items: "מוצרים", suppliers: "ספקים", unsold: "מוצרים שלא נמכרו", stock: "מלאי", workers: "עובדות וספירות", more: "עוד" };
 let access = "", expires = 0, refreshing = null, tab = "today", turn = 0;
 
 // ---- sign in ----
@@ -29,7 +29,10 @@ const tiles = pairs => el("div", { className: "tiles" }, ...pairs.map(([k, v]) =
 const card = (...c) => el("section", { className: "card" }, ...c);
 const note = text => el("p", { className: "warn", textContent: text });
 const facts = pairs => el("div", { className: "facts" }, ...pairs.map(([k, v]) => el("span", {}, k + " ", el("b", { textContent: v }))));
-const entry = (name, sub, pairs) => el("div", { className: "item" }, el("div", { className: "name", textContent: name }), sub ? el("div", { className: "muted", textContent: sub }) : "", facts(pairs));
+/** One row of a list. The first pair is the main number, shown large at the end of the row. */
+const entry = (name, sub, [[label, value], ...rest]) => el("div", { className: "item" }, el("div", { className: "top" },
+  el("div", {}, el("div", { className: "name", textContent: name }), sub ? el("div", { className: "muted", textContent: sub }) : ""), el("div", { className: "key" }, el("b", { textContent: value }), el("span", { textContent: label }))), rest.length ? facts(rest) : "");
+const hero = (label, value) => el("div", { className: "hero" }, el("span", { textContent: label }), el("strong", { textContent: value }));
 
 function list(rows, draw) {
   const box = card(); let shown = 0;
@@ -63,7 +66,7 @@ const screens = {
     const out = [], [deals, total] = days.get(day) || [0, 0];
     if (deals) {
       const t = totals(items);
-      out.push(tiles([["סך המכירות", money(total)], ["עסקאות", plain.format(deals)], ["ממוצע לעסקה", money(total / deals)], ["רווח גולמי", items.length ? `${money(t.profit)} (${margin(t)})` : "-"]]));
+      out.push(hero("סך המכירות", money(total)), tiles([["עסקאות", plain.format(deals)], ["ממוצע לעסקה", money(total / deals)], ["רווח גולמי", items.length ? `${money(t.profit)} (${margin(t)})` : "-"]]));
       if (t.missing) out.push(note(MISSING));
       const first = Math.min(8, ...hours.keys()), last = Math.max(21, ...hours.keys());
       out.push(chart("לפי שעה", Array.from({ length: last - first + 1 }, (_, i) => { const h = first + i, v = hours.get(h) || [0, 0]; return [String(h), `${String(h).padStart(2, "0")}:00`, ...v]; })));
@@ -74,13 +77,13 @@ const screens = {
   async items(group) {
     let rows = await rpc("sales_by_item", { p_from: $("from").value, p_to: $("to").value });
     if (!rows.length) return [note("אין מכירות בתאריכים האלה.")];
-    const t = totals(rows), out = [tiles([["מכירות כולל מע״מ", money(t.revenue)], ["עלות", money(t.cost)], ["רווח גולמי", money(t.profit)], ["אחוז רווח", margin(t)]])];
+    const t = totals(rows), out = [hero("מכירות כולל מע״מ", money(t.revenue)), tiles([["עלות", money(t.cost)], ["רווח גולמי", money(t.profit)], ["אחוז רווח", margin(t)]])];
     if (t.missing) out.push(note(MISSING));
     if (group === true) {
       const by = Map.groupBy ? Map.groupBy(rows, r => r.supplier) : rows.reduce((m, r) => m.set(r.supplier, [...(m.get(r.supplier) || []), r]), new Map());
       const groups = [...by].map(([name, list]) => ({ name: name || "ללא ספק", ...totals(list) })).sort((a, b) => b.revenue - a.revenue);
       out.push(list(groups, g => entry(g.name, "", [["מכירות", money(g.revenue)], ["עלות", money(g.cost)], ["רווח", money(g.profit)], ["", margin(g)]])));
-    } else out.push(list(rows, r => entry(r.name || r.barcode, `${r.barcode} · ${r.supplier}`, [["כמות", plain.format(r.qty)], ["מכירות", money(r.revenue)], ...(r.cost === null ? [["עלות", "לא רשומה"]] : [["רווח", money(r.profit)], ["", margin(totals([r]))]])])));
+    } else out.push(list(rows, r => entry(r.name || r.barcode, `${r.barcode} · ${r.supplier}`, [["מכירות", money(r.revenue)], ["כמות", plain.format(r.qty)], ...(r.cost === null ? [["עלות", "לא רשומה"]] : [["רווח", money(r.profit)], ["", margin(totals([r]))]])])));
     return out;
   },
   suppliers: () => screens.items(true),
@@ -90,15 +93,16 @@ const screens = {
       rows.length ? list(rows, r => entry(r.name, `${r.barcode} · ${r.supplier}`, [["עלות", r.cost > 0 ? money(r.cost) : "לא רשומה"], ["מחיר", r.sale_price > 0 ? money(r.sale_price) : "לא רשום"], ["נמכר לאחרונה", r.last_sold ? short(r.last_sold) + "." + r.last_sold.slice(0, 4) : "אין מכירה שמורה"]])) : ""];
   },
   async stock() {
-    let rows = await rpc("stock_now");
+    let rows = await rpc("stock_now"); $("how").open = !rows.length;
     if (!rows.length) return [note("עוד לא נספרו מוצרים. סורקים מוצר, רושמים כמה יש ולוחצים על הכפתור הכחול. מכאן כל מכירה בקופה תוריד מהמלאי לבד.")];
     const counted = rows.length; rows = bySupplier(rows);
     if ($("low").value !== "") rows = rows.filter(r => r.stock <= Number($("low").value));
-    const value = rows.reduce((s, r) => s + Math.max(r.stock, 0) * (r.cost || 0), 0), out = [tiles([["מוצרים ברשימה", `${plain.format(rows.length)} מתוך ${plain.format(counted)}`], ["שווי לפי עלות", money(value)]])];
+    const value = rows.reduce((s, r) => s + Math.max(r.stock, 0) * (r.cost || 0), 0), out = [hero("שווי המלאי לפי עלות", money(value)), tiles([["מוצרים ברשימה", `${plain.format(rows.length)} מתוך ${plain.format(counted)}`]])];
     if (rows.some(r => r.stock < 0)) out.push(note("יש מוצרים עם מלאי במינוס. כדאי לספור אותם שוב."));
     if (rows.length) out.push(list(rows, r => entry(r.name, `${r.barcode} · ${r.supplier}`, [["במלאי", plain.format(r.stock)], ["שווי", r.cost > 0 ? money(Math.max(r.stock, 0) * r.cost) : "אין עלות"], ["נספר", plain.format(r.counted)], ["הגיע", plain.format(r.received)], ["נמכר", plain.format(r.sold)], ["ספירה", `${short(r.counted_at)} ${r.who}`]])));
     return out;
   },
+  more: async () => [],
   async workers() {
     const [workers, log] = await Promise.all([rpc("workers"), rpc("count_log")]);
     if (!workers.length) return [note("עוד אין עובדות. מוסיפים למעלה שם משתמש וסיסמה, ושולחים לעובדת את הקישור.")];
@@ -130,8 +134,8 @@ async function draw(keepMessage) {
   const mine = ++turn;
   scanner.stop(); if (!keepMessage) message("");
   $("title").textContent = TITLES[tab];
-  for (const b of $("nav").children) b.dataset.tab === tab ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current");
-  $("range").hidden = tab === "stock" || tab === "workers"; $("workerTools").hidden = tab !== "workers"; $("toBox").hidden = tab === "today"; $("stockTools").hidden = tab !== "stock";
+  for (const b of $("nav").children) b.dataset.tab === (["unsold", "workers"].includes(tab) ? "more" : tab) ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current");
+  $("range").hidden = ["stock", "workers", "more"].includes(tab); $("moreTools").hidden = tab !== "more"; $("range").classList.toggle("one", tab === "today"); $("workerTools").hidden = tab !== "workers"; $("toBox").hidden = tab === "today"; $("stockTools").hidden = tab !== "stock";
   $("range").querySelectorAll("[data-days]").forEach(b => { b.hidden = tab === "today" && b.dataset.days !== "1"; });
   $("filters").hidden = !["unsold", "stock"].includes(tab); $("lowBox").hidden = tab !== "stock";
   $("view").replaceChildren(el("p", { className: "muted", textContent: "טוען..." }));
@@ -163,7 +167,7 @@ async function signOut(text) {
 }
 $("logout").onclick = () => signOut();
 const expired = autoSignOut(() => session.get("refresh"), signOut, 5);
-$("nav").onclick = e => { const t = e.target.dataset.tab; if (!t) return; if (tab === "today" && t !== "today" && $("from").value === $("to").value) { $("to").value = iso(new Date()); $("from").value = shift($("to").value, -29); } if (t === "today" && tab !== "today") $("from").value = $("to").value = iso(new Date()); tab = t; scrollTo(0, 0); draw(); };
+$("nav").onclick = $("moreTools").onclick = e => { const t = e.target.closest("[data-tab]")?.dataset.tab; if (!t) return; if (tab === "today" && t !== "today" && $("from").value === $("to").value) { $("to").value = iso(new Date()); $("from").value = shift($("to").value, -29); } if (t === "today" && tab !== "today") $("from").value = $("to").value = iso(new Date()); tab = t; scrollTo(0, 0); draw(); };
 $("range").onsubmit = e => e.preventDefault();
 $("range").onchange = () => { if (!$("from").value || !$("to").value) return; if (tab === "today") $("to").value = $("from").value; if ($("from").value > $("to").value) return message("התאריך הראשון צריך להיות לפני השני."); draw(); };
 $("range").onclick = e => { const n = Number(e.target.dataset.days); if (!n) return; $("to").value = iso(new Date()); $("from").value = shift($("to").value, 1 - n); draw(); };

@@ -1,7 +1,7 @@
 "use strict";
 let token = session.get("countToken"), who = session.get("countWho"), item = null, done = 0, busy = false;
 
-const show = id => { for (const s of ["who", "find", "item"]) $(s).hidden = s !== id; };
+const show = id => { for (const s of ["who", "find", "item"]) $(s).hidden = s !== id; $("logout").hidden = id === "who"; };
 const rpc = (name, args) => request("/rest/v1/rpc/" + name, { p_token: token, ...args });
 function leave(text) { scanner.stop(); token = who = ""; session.set("countToken", ""); session.set("countWho", ""); session.set("used", ""); item = null; done = 0; $("done").textContent = 0; $("whoForm").reset(); show("who"); message(text || ""); }
 const explain = e => e.status === 401 || e.status === 403 ? leave("הכניסה נסגרה. אפשר לנסות להיכנס שוב, או לפנות למנהל החנות.") : message(e.message);

@@ -66,7 +66,7 @@ const scanner = {
         this.stream = stream; video.srcObject = stream; await video.play();
         this.timer = setInterval(async () => { try { const c = await detector.detect(video); if (c.length) found(c[0].rawValue); } catch { /* next frame */ } }, 200);
       } else {
-        if (!window.ZXing) await new Promise((ok, no) => document.head.append(el("script", { src: "zxing.min.js", onload: ok, onerror: no })));
+        if (!window.ZXing) await new Promise((ok, no) => document.head.append(el("script", { src: "zxing.min.js?v=0.23.0", onload: ok, onerror: no })));
         if (!this.active) return;
         this.reader = new ZXing.BrowserMultiFormatReader(new Map([[ZXing.DecodeHintType.POSSIBLE_FORMATS,
           ["EAN_13", "EAN_8", "UPC_A", "UPC_E", "CODE_128", "CODE_39"].map(f => ZXing.BarcodeFormat[f])]]));
@@ -78,3 +78,22 @@ const scanner = {
     }
   },
 };
+
+// ---- home screen app ----
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).catch(() => { /* works without it */ });
+let installPrompt = null;
+function drawInstall() {
+  const installed = matchMedia("(display-mode: standalone)").matches || navigator.standalone;
+  const iphone = /iPhone|iPad|iPod/.test(navigator.userAgent), phone = iphone || /Android/.test(navigator.userAgent);
+  document.querySelectorAll(".install").forEach(box => {
+    box.replaceChildren();
+    if (installed || !(phone || installPrompt)) return;
+    const card = el("div", { className: "card" }, el("h2", { textContent: "הוספה למסך הבית" }));
+    if (installPrompt) card.append(el("button", { type: "button", className: "wide second", textContent: "להוסיף את האפליקציה", onclick: async () => { const p = installPrompt; installPrompt = null; await p.prompt(); await p.userChoice; drawInstall(); } }));
+    else { const steps = el("ol", { className: "steps" }); steps.append(...(iphone ? ["פותחים את הדף ב-Safari.", "לוחצים על כפתור השיתוף (ריבוע עם חץ למעלה).", "בוחרים \"הוספה למסך הבית\"."] : ["פותחים את הדף ב-Chrome.", "לוחצים על שלוש הנקודות למעלה.", "בוחרים \"הוספה למסך הבית\"."]).map(t => el("li", { textContent: t }))); card.append(steps); }
+    box.append(card);
+  });
+}
+addEventListener("beforeinstallprompt", e => { e.preventDefault(); installPrompt = e; drawInstall(); });
+addEventListener("appinstalled", () => { installPrompt = null; drawInstall(); });
+drawInstall();

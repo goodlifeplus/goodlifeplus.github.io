@@ -1,17 +1,20 @@
 <!DOCTYPE html>
-<html lang="he" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="he" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="robots" content="noindex"><meta name="referrer" content="no-referrer"><title>ספירת מלאי - החיים הטובים פלוס</title>
-<link rel="stylesheet" href="style.css?v=5"></head><body><main>
-<p class="brand">החיים הטובים פלוס</p><h1>ספירת מלאי</h1><div id="msg" role="status" hidden></div>
-<section id="who" class="card" hidden><form id="whoForm"><label>שם משתמש<input id="whoName" maxlength="40" required autocomplete="username" autocapitalize="off"></label>
-  <label>סיסמה<input id="password" type="password" maxlength="72" required autocomplete="current-password" dir="ltr"></label><button class="wide">כניסה</button></form></section>
+<meta name="theme-color" content="#f3f5f9" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#0f131a" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="ספירת מלאי">
+<link rel="manifest" href="count.webmanifest"><link rel="icon" href="count-192.png"><link rel="apple-touch-icon" href="count-180.png">
+<link rel="stylesheet" href="style.css?v=6"></head><body><main>
+<div class="head"><p class="brand"><img src="count-192.png" alt="">החיים הטובים פלוס</p><button id="logout" type="button" class="second" hidden>יציאה</button></div><h1>ספירת מלאי</h1><div id="msg" role="status" hidden></div>
+<section id="who" hidden><img class="logo" src="count-192.png" alt=""><form id="whoForm" class="card"><label>שם משתמש<input id="whoName" maxlength="40" required autocomplete="username" autocapitalize="off"></label>
+  <label>סיסמה<input id="password" type="password" maxlength="72" required autocomplete="current-password" dir="ltr"></label><button class="wide">כניסה</button></form><div class="install"></div></section>
 <section id="find" hidden>
-  <div class="card"><button id="scan" class="wide" type="button">סריקת ברקוד</button>
+  <div class="card"><button id="scan" class="wide scan" type="button"><svg viewBox="0 0 24 24"><path d="M3 8V5a2 2 0 0 1 2-2h3M16 3h3a2 2 0 0 1 2 2v3M21 16v3a2 2 0 0 1-2 2h-3M8 21H5a2 2 0 0 1-2-2v-3M7 8v8M11 8v8M14 8v8M17 8v8"/></svg>סריקת מוצר</button>
     <div id="camera" hidden><video id="video" playsinline muted></video><button id="stop" type="button" class="wide second">סגירת המצלמה</button></div></div>
   <div class="card"><form id="typeForm"><label>או להקליד ברקוד או שם מוצר<input id="text" autocomplete="off"></label><button class="wide second">חיפוש</button></form><div id="results"></div></div>
-  <p class="muted"><span id="me"></span> · <span id="done">0</span> נספרו עכשיו <button id="logout" type="button" class="second">יציאה</button></p></section>
+  <p class="muted"><span id="me"></span> · <span id="done">0</span> נספרו עכשיו</p></section>
 <section id="item" class="card" hidden><div class="name big" id="name"></div><div class="muted" id="code" dir="ltr"></div><div class="warn" id="before" hidden></div>
   <form id="qtyForm"><label>כמה יש?<input id="qty" class="qty" type="number" inputmode="decimal" min="0" max="100000" step="any" required></label>
     <button id="save" class="wide">שמירה</button><button id="add" type="button" class="wide second" hidden>להוסיף למה שכבר נספר</button>
     <button id="back" type="button" class="wide second">ביטול</button></form></section>
-</main><script src="config.js?v=5"></script><script src="common.js?v=5"></script><script src="count.js?v=5"></script></body></html>
+</main><script src="config.js?v=6"></script><script src="common.js?v=6"></script><script src="count.js?v=6"></script></body></html>
