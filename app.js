@@ -7,7 +7,7 @@ const iso = d => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOStri
 const shift = (day, n) => { const d = new Date(day + "T12:00:00"); d.setDate(d.getDate() + n); return iso(d); };
 const short = day => `${day.slice(8, 10)}.${day.slice(5, 7)}`;
 const WEEKDAYS = ["ראשון", "שני", "שלישי", "רביעי", "חמישי", "שישי", "שבת"];
-const TITLES = { today: "מכירות", items: "מוצרים", order: "הזמנות", unsold: "מוצרים תקועים", stock: "מלאי", workers: "עובדות", count: "ספירת מלאי", log: "ספירות ומשלוחים", more: "עוד" };
+const TITLES = { today: "מכירות", items: "מוצרים", order: "הזמנות", unsold: "מוצרים תקועים", costs: "עלויות לבדיקה", stock: "מלאי", workers: "עובדות", count: "ספירת מלאי", log: "ספירות ומשלוחים", more: "עוד" };
 const HISTORY = "2026-11-23", VAT = 1.18;  // first day of saved sales; prices include VAT, costs do not
 let grouped = false, orderFrom = null; const orderQty = new Map();  // typed order quantities by barcode
 let access = "", expires = 0, refreshing = null, tab = "today", turn = 0;
@@ -195,6 +195,19 @@ const screens = {
     return out;
   },
   more: async () => [],
+  async costs() {
+    const today = iso(new Date()), page = n => read(`items?select=barcode,name,supplier_id,cost,sale_price&order=barcode&limit=1000&offset=${n * 1000}`);
+    const [sales, suppliers] = await Promise.all([rpc("sales_by_item", { p_from: shift(today, -29), p_to: today }), read("suppliers?select=id,name")]), items = [];
+    for (let n = 0, part; n < 50; n++) { part = await page(n); items.push(...part); if (part.length < 1000) break; }
+    const by = new Map(sales.map(s => [s.barcode, s])), names = new Map(suppliers.map(s => [s.id, s.name])), groups = costCheck(items, by);
+    const rows = groups.flatMap(g => g.rows);
+    if (!rows.length) return [note("לא מצאתי עלויות שנראות לא נכונות.")];
+    return [el("p", { className: "muted", textContent: "אלה מוצרים שהעלות שלהם נראית לי חשודה. רק מי שמכיר את מחיר הקנייה יודע אם יש טעות. מתקנים את העלות באביב, והאפליקציה תתעדכן משם." }),
+      tiles([["מוצרים לבדיקה", plain.format(rows.length)], ["מהם נמכרו ב-30 יום", plain.format(rows.filter(r => r.qty > 0).length)]]),
+      ...groups.filter(g => g.rows.length).map((g, i) => { const body = list(g.rows, r => entry(r.name || "בלי שם", [r.barcode, names.get(r.supplier_id)].filter(Boolean).join(" · "), [["עלות לפני מע״מ", r.cost > 0 ? money(r.cost) : "לא רשומה"], ["מחיר כולל מע״מ", r.sale_price > 0 ? money(r.sale_price) : "לא רשום"],
+        ...(r.sale_price > 0 ? [["מחיר לפני מע״מ", money(r.net)]] : []), ...(r.cost > 0 && r.sale_price > 0 ? [["אחוז רווח", percent(r.margin)]] : []), ["נמכר ב-30 יום", plain.format(r.qty)], ...(r.qty > 0 && r.cost > 0 ? [[r.profit < 0 ? "הפסד ב-30 יום" : "רווח ב-30 יום", money(Math.abs(r.profit))]] : r.qty > 0 ? [["מכירות ב-30 יום", money(r.revenue)]] : [])]));
+        const d = el("details", { className: "card alert", open: i === 0 }, el("summary", {}, el("b", { textContent: g.title }), el("span", { textContent: count(g.rows.length) })), el("p", { textContent: g.why }), body); d.dataset.key = g.title; body.classList.remove("card"); return d; })];
+  },
   async count() {
     const c = await rpc("count_review"), again = new Set(c.recount), bar = (n, of) => el("progress", { max: Math.max(of, 1), value: n });
     const act = (text, second, run) => el("button", { type: "button", className: "wide" + (second ? " second" : ""), textContent: text, onclick: async e => { e.target.disabled = true; try { await run(); } catch (err) { if (!err.quiet) message(err.message); } e.target.disabled = false; } });
@@ -254,6 +267,23 @@ const screens = {
   },
 };
 
+/** Items whose cost looks wrong, each in the first group it fits. The ones that move the most money come first. */
+function costCheck(items, sold) {
+  const groups = [["העלות גבוהה ממחיר המכירה", "העלות גבוהה מהמחיר בלי מע״מ, אז כל מכירה במחיר המלא היא הפסד. או שהעלות לא נכונה, או שהמחיר."],
+    ["בלי עלות", "אין עלות רשומה, אז המוצרים האלה לא נכללים ברווח."],
+    ["נמכרו בהפסד בפועל", "במחיר המלא יש רווח, אבל במבצע או בהנחה נמכרו בפחות מהעלות. או שהעלות לא נכונה, או שההנחה גדולה מדי."],
+    ["רווח נמוך מאוד", "פחות מ-10% רווח. אולי העלות נרשמה גבוהה מדי."],
+    ["רווח גבוה מאוד", "יותר מ-70% רווח. אולי העלות נרשמה נמוכה מדי, למשל עלות של יחידה במקום של חבילה."]].map(([title, why]) => ({ title, why, rows: [] }));
+  for (const i of items) {
+    if (i.name.startsWith("מחלקה כללית")) continue;
+    const s = sold.get(i.barcode) || { qty: 0, net: 0, revenue: 0, profit: 0 }, net = i.sale_price / VAT, margin = net > 0 ? (net - i.cost) / net * 100 : 0;
+    const g = !(i.cost > 0) ? 1 : !(i.sale_price > 0) ? -1 : i.cost > net ? 0 : s.qty > 0 && s.profit < -0.005 ? 2 : margin < 10 ? 3 : margin > 70 ? 4 : -1;
+    if (g >= 0) groups[g].rows.push({ ...i, net, margin, qty: s.qty, revenue: s.revenue, profit: s.profit ?? 0 });
+  }
+  for (const g of groups) g.rows.sort((a, b) => Math.abs(b.profit) - Math.abs(a.profit) || b.revenue - a.revenue || a.name.localeCompare(b.name, "he"));
+  return groups;
+}
+
 function bySupplier(rows) {
   const chosen = $("supplier").value, names = [...new Set(rows.map(r => r.supplier))].filter(Boolean).sort((a, b) => a.localeCompare(b, "he"));
   if (chosen && !names.includes(chosen)) names.push(chosen);
@@ -267,8 +297,8 @@ async function draw(keepMessage, silent) {
   const mine = ++turn;
   if (!silent) { scanner.stop(); if (!keepMessage) message(""); }
   $("title").textContent = TITLES[tab];
-  for (const b of $("nav").children) b.dataset.tab === (["unsold", "workers", "log", "count"].includes(tab) ? "more" : tab) ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current");
-  $("range").hidden = ["stock", "workers", "log", "more", "order", "unsold", "count"].includes(tab) || (tab === "items" && Boolean(searchWords())); $("moreTools").hidden = tab !== "more"; $("range").classList.toggle("one", tab === "today"); $("workerTools").hidden = tab !== "workers"; $("toBox").hidden = tab === "today"; $("fromText").textContent = tab === "today" ? `יום ${weekday($("from").value)}` : "מתאריך"; $("stockTools").hidden = tab !== "stock";
+  for (const b of $("nav").children) b.dataset.tab === (["unsold", "workers", "log", "count", "costs"].includes(tab) ? "more" : tab) ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current");
+  $("range").hidden = ["stock", "workers", "log", "more", "order", "unsold", "count", "costs"].includes(tab) || (tab === "items" && Boolean(searchWords())); $("moreTools").hidden = tab !== "more"; $("range").classList.toggle("one", tab === "today"); $("workerTools").hidden = tab !== "workers"; $("toBox").hidden = tab === "today"; $("fromText").textContent = tab === "today" ? `יום ${weekday($("from").value)}` : "מתאריך"; $("stockTools").hidden = tab !== "stock";
   $("range").querySelectorAll("[data-days]").forEach(b => { b.hidden = tab === "today" && b.dataset.days !== "1"; });
   $("prev").hidden = $("next").hidden = tab !== "today"; $("next").disabled = $("from").value >= iso(new Date());
   $("itemTools").hidden = tab !== "items"; $("sortBox").hidden = tab !== "items" || grouped || Boolean(searchWords()); $("groups").hidden = Boolean(searchWords());
