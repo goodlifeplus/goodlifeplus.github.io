@@ -7,7 +7,7 @@ const iso = d => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOStri
 const shift = (day, n) => { const d = new Date(day + "T12:00:00"); d.setDate(d.getDate() + n); return iso(d); };
 const short = day => `${day.slice(8, 10)}.${day.slice(5, 7)}`;
 const WEEKDAYS = ["ראשון", "שני", "שלישי", "רביעי", "חמישי", "שישי", "שבת"];
-const TITLES = { today: "מכירות", items: "מוצרים", suppliers: "ספקים", unsold: "מוצרים שלא נמכרו", stock: "מלאי", workers: "עובדות וספירות", more: "עוד" };
+const TITLES = { today: "מכירות", items: "מוצרים", suppliers: "ספקים", unsold: "מוצרים שלא נמכרו", stock: "מלאי", workers: "עובדות", log: "ספירות ומשלוחים", more: "עוד" };
 let access = "", expires = 0, refreshing = null, tab = "today", turn = 0;
 
 // ---- sign in ----
@@ -104,7 +104,7 @@ const screens = {
   },
   more: async () => [],
   async workers() {
-    const [workers, log] = await Promise.all([rpc("workers"), rpc("count_log")]);
+    const workers = await rpc("workers");
     if (!workers.length) return [note("עוד אין עובדות. מוסיפים למעלה שם משתמש וסיסמה, ושולחים לעובדת את הקישור.")];
     const act = (text, second, run) => el("button", { type: "button", className: second ? "second" : "", textContent: text, onclick: async e => { e.target.disabled = true; try { await run(); } catch (err) { if (!err.quiet) message(err.message); } e.target.disabled = false; } });
     const lock = (id, active) => async () => { await rpc("worker_active", { p_id: id, p_active: active }); message(active ? "הכניסה נפתחה." : "הכניסה ננעלה.", true); draw(true); };
@@ -116,9 +116,22 @@ const screens = {
         facts([["מצב", w.active ? "פתוחה" : "נעולה"], ["ספירות", plain.format(w.counts)], ...(w.last_at ? [["אחרונה", `${short(w.last_at)} ${w.last_at.slice(11, 16)}`]] : [])]),
         el("div", { className: "row", style: "margin-top:8px" }, act(w.active ? "לנעול" : "לפתוח", !w.active, lock(w.id, !w.active)), act("סיסמה חדשה", true, () => { form.hidden = !form.hidden; })), form));
     }
-    const out = [box];
-    if (log.length) out.push(el("h2", { textContent: "ספירות אחרונות" }), list(log, r => entry(r.name, `${r.who} · ${short(r.at)} ${r.at.slice(11, 16)} · ${r.barcode}`, [[r.kind === "extra" ? "נוסף" : "נספר", plain.format(r.qty)]])));
-    return out;
+    return [box];
+  },
+  async log() {
+    const log = await rpc("stock_log"), kinds = { count: "נספר", extra: "נוסף לספירה", receipt: "משלוח" };
+    if (!log.length) return [note("עוד אין ספירות או משלוחים.")];
+    return [el("p", { className: "muted", textContent: "רק מכאן אפשר למחוק. לעובדות אין אפשרות כזאת." }), list(log, r => {
+      const row = entry(r.name, `${[r.who, `${short(r.at)} ${r.at.slice(11, 16)}`, r.barcode].filter(Boolean).join(" · ")}`, [[kinds[r.kind], plain.format(r.qty)]]);
+      row.append(el("button", { type: "button", className: "delete", textContent: "מחיקה", onclick: async e => {
+        const what = { count: "הספירה", extra: "התוספת לספירה", receipt: "המשלוח" }[r.kind];
+        if (!confirm(`למחוק את ${what}?\n${r.name}, כמות ${plain.format(r.qty)}${r.kind === "count" ? "\nאם יש ספירה קודמת של המוצר, המלאי יחזור לפיה. אם אין, צריך לספור אותו שוב." : ""}`)) return;
+        e.target.disabled = true;
+        try { const x = await rpc("stock_delete", { p_id: r.id }); message(x.error ? "זה כבר נמחק." : `נמחק: ${r.name}, ${plain.format(r.qty)}`, !x.error); draw(true); }
+        catch (err) { e.target.disabled = false; if (!err.quiet) message(err.message); }
+      } }));
+      return row;
+    })];
   },
 };
 
@@ -134,8 +147,8 @@ async function draw(keepMessage) {
   const mine = ++turn;
   scanner.stop(); if (!keepMessage) message("");
   $("title").textContent = TITLES[tab];
-  for (const b of $("nav").children) b.dataset.tab === (["unsold", "workers"].includes(tab) ? "more" : tab) ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current");
-  $("range").hidden = ["stock", "workers", "more"].includes(tab); $("moreTools").hidden = tab !== "more"; $("range").classList.toggle("one", tab === "today"); $("workerTools").hidden = tab !== "workers"; $("toBox").hidden = tab === "today"; $("stockTools").hidden = tab !== "stock";
+  for (const b of $("nav").children) b.dataset.tab === (["unsold", "workers", "log"].includes(tab) ? "more" : tab) ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current");
+  $("range").hidden = ["stock", "workers", "log", "more"].includes(tab); $("moreTools").hidden = tab !== "more"; $("range").classList.toggle("one", tab === "today"); $("workerTools").hidden = tab !== "workers"; $("toBox").hidden = tab === "today"; $("stockTools").hidden = tab !== "stock";
   $("range").querySelectorAll("[data-days]").forEach(b => { b.hidden = tab === "today" && b.dataset.days !== "1"; });
   $("filters").hidden = !["unsold", "stock"].includes(tab); $("lowBox").hidden = tab !== "stock";
   $("view").replaceChildren(el("p", { className: "muted", textContent: "טוען..." }));
@@ -167,7 +180,7 @@ async function signOut(text) {
 }
 $("logout").onclick = () => signOut();
 const expired = autoSignOut(() => session.get("refresh"), signOut, 5);
-$("nav").onclick = $("moreTools").onclick = e => { const t = e.target.closest("[data-tab]")?.dataset.tab; if (!t) return; if (tab === "today" && t !== "today" && $("from").value === $("to").value) { $("to").value = iso(new Date()); $("from").value = shift($("to").value, -29); } if (t === "today" && tab !== "today") $("from").value = $("to").value = iso(new Date()); tab = t; scrollTo(0, 0); draw(); };
+$("nav").onclick = $("moreTools").onclick = $("openLog").onclick = e => { const t = e.target.closest("[data-tab]")?.dataset.tab; if (!t) return; if (tab === "today" && t !== "today" && $("from").value === $("to").value) { $("to").value = iso(new Date()); $("from").value = shift($("to").value, -29); } if (t === "today" && tab !== "today") $("from").value = $("to").value = iso(new Date()); tab = t; scrollTo(0, 0); draw(); };
 $("range").onsubmit = e => e.preventDefault();
 $("range").onchange = () => { if (!$("from").value || !$("to").value) return; if (tab === "today") $("to").value = $("from").value; if ($("from").value > $("to").value) return message("התאריך הראשון צריך להיות לפני השני."); draw(); };
 $("range").onclick = e => { const n = Number(e.target.dataset.days); if (!n) return; $("to").value = iso(new Date()); $("from").value = shift($("to").value, 1 - n); draw(); };
