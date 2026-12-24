@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="he" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="robots" content="noindex"><meta name="referrer" content="no-referrer"><title>החיים הטובים פלוס</title>
-<link rel="stylesheet" href="style.css?v=4"></head><body><main>
+<link rel="stylesheet" href="style.css?v=5"></head><body><main>
 <div class="head"><p class="brand">החיים הטובים פלוס</p><button id="logout" type="button" class="second" hidden>יציאה</button></div><h1 id="title">נתוני החנות</h1><div id="msg" role="status" hidden></div>
 <form id="login" class="card" hidden><label>מייל<input id="email" type="email" autocomplete="username" required dir="ltr"></label>
   <label>סיסמה<input id="password" type="password" autocomplete="current-password" required dir="ltr"></label><button class="wide">כניסה</button></form>
@@ -11,8 +11,9 @@
   <section id="stockTools" hidden>
     <form id="receive" class="card"><h2>סריקת מוצר</h2><button id="scan" type="button" class="wide second">סריקת ברקוד</button>
       <div id="camera" hidden><video id="video" playsinline muted></video><button id="stop" type="button" class="wide second">סגירת המצלמה</button></div>
-      <div class="row" style="margin-top:10px"><label>ברקוד<input id="barcode" inputmode="numeric" autocomplete="off" required dir="ltr"></label><label>כמה הגיע<input id="qty" type="number" inputmode="decimal" min="0.001" max="100000" step="any" required></label></div>
-      <div id="picked" class="picked" role="status" hidden></div><button class="wide">להוסיף למלאי</button></form>
+      <div class="row" style="margin-top:10px"><label>ברקוד<input id="barcode" inputmode="numeric" autocomplete="off" required dir="ltr"></label><label>כמות<input id="qty" type="number" inputmode="decimal" min="0" max="100000" step="any" required></label></div>
+      <div id="picked" class="picked" role="status" hidden></div><button class="wide" value="count">ספירה: זה מה שיש לי עכשיו</button>
+      <button class="wide second" value="receive">הגיעה סחורה: להוסיף למלאי</button></form>
   </section>
   <section id="workerTools" hidden>
     <div class="card"><h2>הקישור לספירה, לעובדות</h2><p id="link" class="link"></p><button id="copy" type="button" class="wide second">העתקת הקישור</button></div>
@@ -22,4 +23,4 @@
   <div id="view"></div><p class="muted"><span id="synced"></span></p>
 </div></main>
 <nav id="nav" hidden><button data-tab="today">היום</button><button data-tab="items">מוצרים</button><button data-tab="suppliers">ספקים</button><button data-tab="unsold">לא נמכרו</button><button data-tab="stock">מלאי</button><button data-tab="workers">עובדות</button></nav>
-<script src="config.js?v=4"></script><script src="common.js?v=4"></script><script src="app.js?v=4"></script></body></html>
+<script src="config.js?v=5"></script><script src="common.js?v=5"></script><script src="app.js?v=5"></script></body></html>
