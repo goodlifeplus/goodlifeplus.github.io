@@ -143,22 +143,23 @@ function bySupplier(rows) {
   return chosen ? rows.filter(r => r.supplier === chosen) : rows;
 }
 
-async function draw(keepMessage) {
+/** silent: new numbers on the same screen, without "loading" and without touching the camera or messages. */
+async function draw(keepMessage, silent) {
   const mine = ++turn;
-  scanner.stop(); if (!keepMessage) message("");
+  if (!silent) { scanner.stop(); if (!keepMessage) message(""); }
   $("title").textContent = TITLES[tab];
   for (const b of $("nav").children) b.dataset.tab === (["unsold", "workers", "log"].includes(tab) ? "more" : tab) ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current");
   $("range").hidden = ["stock", "workers", "log", "more"].includes(tab); $("moreTools").hidden = tab !== "more"; $("range").classList.toggle("one", tab === "today"); $("workerTools").hidden = tab !== "workers"; $("toBox").hidden = tab === "today"; $("stockTools").hidden = tab !== "stock";
   $("range").querySelectorAll("[data-days]").forEach(b => { b.hidden = tab === "today" && b.dataset.days !== "1"; });
   $("filters").hidden = !["unsold", "stock"].includes(tab); $("lowBox").hidden = tab !== "stock";
-  $("view").replaceChildren(el("p", { className: "muted", textContent: "טוען..." }));
+  if (!silent) $("view").replaceChildren(el("p", { className: "muted", textContent: "טוען..." }));
   try {
     const parts = await screens[tab]();
     const state = await fetch(CONFIG.url + "/rest/v1/sync_state?select=ok_at", { headers: { apikey: CONFIG.key, Authorization: "Bearer " + await token() } }).then(r => r.json()).catch(() => []);
     if (mine !== turn) return;
     $("view").replaceChildren(...parts);
     $("synced").textContent = state[0]?.ok_at ? `עודכן מהקופה: ${short(state[0].ok_at)} ${state[0].ok_at.slice(11, 16)}` : "";
-  } catch (e) { if (mine === turn && !e.quiet) { $("view").textContent = ""; message(e.message || "הייתה תקלה."); } }
+  } catch (e) { if (mine === turn && !e.quiet && !silent) { $("view").textContent = ""; message(e.message || "הייתה תקלה."); } }
 }
 
 function start() { const today = iso(new Date()); $("from").value = $("to").value = today; $("login").hidden = true; $("app").hidden = $("nav").hidden = $("logout").hidden = false; draw(); }
@@ -185,6 +186,18 @@ $("range").onsubmit = e => e.preventDefault();
 $("range").onchange = () => { if (!$("from").value || !$("to").value) return; if (tab === "today") $("to").value = $("from").value; if ($("from").value > $("to").value) return message("התאריך הראשון צריך להיות לפני השני."); draw(); };
 $("range").onclick = e => { const n = Number(e.target.dataset.days); if (!n) return; $("to").value = iso(new Date()); $("from").value = shift($("to").value, 1 - n); draw(); };
 $("filters").onchange = () => draw();
+$("refresh").onclick = () => draw();
+// The sales screen keeps itself up to date: every 2 minutes, and when coming back to the app.
+let lastDay = iso(new Date());
+function refreshSales() {
+  const now = iso(new Date());
+  if (document.hidden || !session.get("refresh") || $("app").hidden || tab !== "today") return;
+  if ($("from").value === lastDay) $("from").value = $("to").value = now;
+  lastDay = now;
+  if ($("from").value === now) draw(true, true);
+}
+setInterval(refreshSales, 120000);
+document.addEventListener("visibilitychange", refreshSales);
 let pick = 0;
 function clearPicked() { pick++; $("picked").classList.remove("missing"); $("picked").hidden = true; $("picked").textContent = ""; countButtons(null); }
 /** The blue button counts an item, or adds to it when it was already counted. Replacing is a separate button. */
