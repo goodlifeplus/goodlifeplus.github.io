@@ -33,7 +33,21 @@ async function read(path) { const r = await fetch(CONFIG.url + "/rest/v1/" + pat
 const weekday = day => WEEKDAYS[new Date(day + "T12:00:00").getDay()];
 const change = p => el("em", { className: p < -0.5 ? "down" : p > 0.5 ? "up" : "", textContent: `${p < -0.5 ? "▼" : p > 0.5 ? "▲" : "="} \u2068${Math.abs(p).toFixed(0)}%\u2069` });
 const count = n => n === 1 ? "מוצר אחד" : `${plain.format(n)} מוצרים`;
-const runningOut = r => r.daily > 0 && r.stock < r.daily * r.cover;
+const runningOut = r => Boolean(r.low);  // decided on the server: at the minimum or below it, or few days left when no minimum was set
+const hasMin = r => r.min !== null && r.min !== undefined;
+/** What to order: enough for the chosen days, and still at the minimum after them. */
+const suggested = (r, days) => { const base = hasMin(r) ? Math.max(r.daily * days + r.min, r.min * 2) : r.daily * Math.max(days, r.cover); return Math.max(1, Math.ceil(base - Math.max(r.stock, 0) - 1e-9)); };
+/** A button that opens the minimum of one item for editing. */
+function minimum(r) {
+  const button = el("button", { type: "button", className: "second small" }), qty = el("input", { type: "number", inputMode: "decimal", min: 0, max: 100000, step: "any", className: "order", ariaLabel: `מינימום: ${r.name}` });
+  const label = () => { button.textContent = hasMin(r) ? `מינימום: ${plain.format(r.min)}. לשינוי` : "לקבוע מינימום"; };
+  const save = async value => { try { await rpc("item_min", { p_barcode: r.barcode, p_min: value }); r.min = value; label(); box.hidden = true; button.textContent = value === null ? "המינימום הוסר" : `נשמר. מינימום: ${plain.format(value)}`; } catch (err) { if (!err.quiet) button.textContent = "לא נשמר. לנסות שוב"; } };
+  const box = el("div", { className: "minbox", hidden: true }, qty, el("button", { type: "button", textContent: "שמירה", onclick() { if (qty.value !== "" && qty.reportValidity()) save(Number(qty.value)); } }), el("button", { type: "button", className: "second", textContent: "בלי מינימום", onclick: () => save(null) }));
+  qty.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); box.children[1].click(); } };
+  button.onclick = () => { box.hidden = !box.hidden; if (!box.hidden) { qty.value = hasMin(r) ? r.min : ""; qty.focus(); } };
+  label(); return el("div", {}, button, box);
+}
+const withMin = (row, r) => { row.append(minimum(r)); return row; };
 const daysLeft = r => { const d = Math.max(r.stock, 0) / r.daily; return d <= 0 ? "אזל" : d < 1 ? "פחות מיום" : Math.floor(d) === 1 ? "יום" : `${plain.format(Math.floor(d))} ימים`; };
 function groupBySupplier(rows) { const m = new Map(); for (const r of rows) { const k = r.supplier || "ללא ספק"; m.has(k) ? m.get(k).push(r) : m.set(k, [r]); } return m; }
 /** Things that need attention, each opens to its details. */
@@ -41,7 +55,7 @@ function alerts(h) {
   const box = (key, kind, title, sub, ...body) => { const d = el("details", { className: "card alert " + kind }, el("summary", {}, el("b", { textContent: title }), el("span", { textContent: sub })), ...body); d.dataset.key = key; return d; }, out = [];
   const jump = (text, to) => el("button", { type: "button", className: "wide second", textContent: text, onclick: () => go(to) });
   if (h.counted < h.items) out.push(box("count", "info", h.counted ? "הספירה עוד לא הושלמה" : "עוד לא נספר מלאי", `${plain.format(h.counted)} מתוך ${plain.format(h.items)} מוצרים נספרו`, el("p", { textContent: "בלי ספירה אין לי איך לדעת מה עומד להיגמר ומה להזמין. הכי משתלם להתחיל מהמוצרים שנמכרים הרבה." }), jump("לספירה", "count")));
-  if (h.low_count) out.push(box("low", "bad", "עומדים להיגמר", count(h.low_count), ...h.low.map(r => entry(r.name, r.supplier, [["במלאי", plain.format(r.stock)], ["מספיק ל:", daysLeft(r)]])), jump("לרשימת ההזמנות", "order")));
+  if (h.low_count) out.push(box("low", "bad", "עומדים להיגמר", count(h.low_count), ...h.low.map(r => entry(r.name, r.supplier, [["במלאי", plain.format(r.stock)], ...(hasMin(r) ? [["מינימום", plain.format(r.min)]] : []), ...(r.daily > 0 ? [["מספיק ל:", daysLeft(r)]] : [])])), jump("לרשימת ההזמנות", "order")));
   if (h.loss.length) out.push(box("loss", "bad", "נמכרו בהפסד ב-7 ימים", `${count(h.loss.length)}, ${money(-h.loss.reduce((s, r) => s + r.profit, 0))}`, el("p", { textContent: "המחיר בלי מע״מ היה נמוך מהעלות בקטלוג. כדאי לבדוק מחיר, הנחה או עלות שגויה." }), ...h.loss.slice(0, 30).map(r => entry(r.name, r.barcode, [["הפסד", money(-r.profit)], ["כמות", plain.format(r.qty)]]))));
   if (h.general > 0) out.push(box("general", "warnbox", "מכירות בלי ברקוד ב-30 יום", `${money(h.general)}, ${percent(h.general / h.month_total * 100)} מהמכירות`, el("p", { textContent: "אלה מכירות שהוקלדו בקופה כ\"מחלקה כללית\". אין לי איך לדעת איזה מוצר נמכר, אז הן לא יורדות מהמלאי ולא נכללות ברווח." })));
   return out;
@@ -53,7 +67,7 @@ async function search(words) {
   if (!items.length) return [note("לא מצאתי מוצר כזה.")];
   const by = new Map(plan.map(p => [p.barcode, p])), names = new Map(suppliers.map(s => [s.id, s.name]));
   return [el("p", { className: "muted", textContent: items.length === 60 ? "60 התוצאות הראשונות. אפשר לדייק את החיפוש." : items.length === 1 ? "תוצאה אחת" : `${plain.format(items.length)} תוצאות` }), list(items, i => { const p = by.get(i.barcode), net = i.sale_price / VAT;
-    return entry(i.name, [i.barcode, names.get(i.supplier_id)].filter(Boolean).join(" · "), [["מחיר", i.sale_price > 0 ? money(i.sale_price) : "לא רשום"], ["עלות", i.cost > 0 ? money(i.cost) : "לא רשומה"], ...(i.sale_price > 0 && i.cost > 0 ? [["רווח ליחידה", `${money(net - i.cost)} (${percent((net - i.cost) / net * 100)})`]] : []), ["במלאי", p && p.stock !== null ? plain.format(p.stock) : "לא נספר"], ["נמכר ב-30 יום", plain.format(p ? p.sold : 0)]]); })];
+    return withMin(entry(i.name, [i.barcode, names.get(i.supplier_id)].filter(Boolean).join(" · "), [["מחיר", i.sale_price > 0 ? money(i.sale_price) : "לא רשום"], ["עלות", i.cost > 0 ? money(i.cost) : "לא רשומה"], ...(i.sale_price > 0 && i.cost > 0 ? [["רווח ליחידה", `${money(net - i.cost)} (${percent((net - i.cost) / net * 100)})`]] : []), ["במלאי", p && p.stock !== null ? plain.format(p.stock) : "לא נספר"], ["נמכר ב-30 יום", plain.format(p ? p.sold : 0)]]), { barcode: i.barcode, name: i.name, min: p ? p.min : null }); })];
 }
 const tiles = pairs => el("div", { className: "tiles" }, ...pairs.map(([k, v]) => el("div", { className: "tile" }, el("span", { textContent: k }), el("strong", { textContent: v }))));
 const card = (...c) => el("section", { className: "card" }, ...c);
@@ -126,7 +140,7 @@ const screens = {
     return out;
   },
   async order() {
-    const rows = (await rpc("plan")).filter(r => r.daily > 0 && (r.stock === null || runningOut(r))), groups = groupBySupplier(rows);
+    const rows = (await rpc("plan")).filter(r => runningOut(r) || (r.stock === null && (r.daily > 0 || hasMin(r)))), groups = groupBySupplier(rows);
     if (!rows.length) return [note("אין כרגע מה להזמין.")];
     const split = list => [list.filter(r => r.stock !== null), list.filter(r => r.stock === null)];
     if (!groups.has(orderFrom)) {
@@ -136,7 +150,7 @@ const screens = {
         el("div", { className: "grow" }, el("div", { className: "name", textContent: name }), el("div", { className: "muted", textContent: `${plain.format(low)} להזמין · ${plain.format(unknown)} עוד לא נספרו` })), low ? el("b", { className: "pill out", textContent: plain.format(low) }) : ""))];
     }
     const mine = groups.get(orderFrom), [low, unknown] = split(mine), target = Number($("target").value), sum = el("strong");
-    const wanted = r => orderQty.has(r.barcode) ? orderQty.get(r.barcode) : r.stock === null ? 0 : Math.max(1, Math.ceil(r.daily * Math.max(target, r.cover) - Math.max(r.stock, 0)));
+    const wanted = r => orderQty.has(r.barcode) ? orderQty.get(r.barcode) : r.stock === null ? 0 : suggested(r, target);
     const chosen = () => mine.map(r => [r, wanted(r)]).filter(([, n]) => n > 0);
     const send = el("button", { type: "button", className: "wide whatsapp", textContent: "שליחה בוואטסאפ", onclick() { open("https://wa.me/?text=" + encodeURIComponent(text()), "_blank", "noopener"); } });
     const copy = el("button", { type: "button", className: "wide second", textContent: "העתקת ההזמנה", async onclick() { try { await navigator.clipboard.writeText(text()); message("ההזמנה הועתקה.", true); } catch { message("לא הועתק."); } } });
@@ -145,8 +159,9 @@ const screens = {
     const line = r => {
       const qty = el("input", { type: "number", inputMode: "numeric", min: 0, max: 100000, step: 1, value: wanted(r) || "", placeholder: "0", className: "order", ariaLabel: `כמות להזמנה: ${r.name}`, oninput() { orderQty.set(r.barcode, Math.max(0, Math.floor(Number(qty.value) || 0))); update(); } });
       const row = el("div", { className: "item" }, el("div", { className: "top" }, el("div", {}, el("div", { className: "name", textContent: r.name }), el("div", { className: "muted", textContent: r.barcode })), qty),
-        facts([["במלאי", r.stock === null ? "לא נספר" : plain.format(r.stock)], ...(r.stock === null ? [] : [["מספיק ל:", daysLeft(r)]]), ["נמכר ב-30 יום", plain.format(r.sold)]]));
-      if (r.stock !== null) row.append(el("label", { className: "inline" }, "להתריע כשנשאר ל ", el("select", { async onchange(e) { try { await rpc("order_cover", { p_barcode: r.barcode, p_days: Number(e.target.value) }); message("נשמר.", true); draw(true); } catch (err) { if (!err.quiet) message(err.message); } } },
+        facts([["במלאי", r.stock === null ? "לא נספר" : plain.format(r.stock)], ...(hasMin(r) ? [["מינימום", plain.format(r.min)]] : []), ...(r.stock === null || !r.daily ? [] : [["מספיק ל:", daysLeft(r)]]), ["נמכר ב-30 יום", plain.format(r.sold)]]));
+      row.append(minimum(r));
+      if (r.stock !== null && !hasMin(r)) row.append(el("label", { className: "inline" }, "להתריע כשנשאר ל ", el("select", { async onchange(e) { try { await rpc("order_cover", { p_barcode: r.barcode, p_days: Number(e.target.value) }); message("נשמר.", true); draw(true); } catch (err) { if (!err.quiet) message(err.message); } } },
         ...[...new Set([3, 7, 14, 21, 30, r.cover])].sort((a, b) => a - b).map(n => el("option", { value: n, textContent: `${n} ימים`, selected: n === r.cover })))));
       return row;
     };
@@ -170,13 +185,13 @@ const screens = {
     let [rows, plan] = await Promise.all([rpc("stock_now"), rpc("plan")]); $("how").open = !rows.length;
     if (!rows.length) return [note("עוד לא נספרו מוצרים. סורקים מוצר, רושמים כמה יש ולוחצים על הכפתור הכחול. מכאן כל מכירה בקופה תוריד מהמלאי לבד.")];
     const by = new Map(plan.map(p => [p.barcode, p]));
-    rows = bySupplier(rows.map(r => ({ daily: 0, cover: 7, ...by.get(r.barcode), ...r })));
+    rows = bySupplier(rows.map(r => ({ daily: 0, cover: 7, min: null, ...by.get(r.barcode), ...r })));
     const out = [hero("שווי המלאי לפי עלות", money(rows.reduce((s, r) => s + Math.max(r.stock, 0) * (r.cost || 0), 0))), tiles([["מוצרים שנספרו", plain.format(rows.length)], ["אזלו", plain.format(rows.filter(r => r.stock <= 0).length)], ["עומדים להיגמר", plain.format(rows.filter(r => r.stock > 0 && runningOut(r)).length)]])];
     if (rows.some(r => r.stock < 0)) out.push(note("יש מוצרים עם מלאי במינוס. כדאי לספור אותם שוב."));
     const keep = { out: r => r.stock <= 0, low: r => r.stock > 0 && runningOut(r), minus: r => r.stock < 0 }[$("state").value];
     if (keep) rows = rows.filter(keep);
     out.push(rows.length ? list(rows, r => { const row = entry(r.name, `${r.barcode} · ${r.supplier}`, [["במלאי", plain.format(r.stock)], ["שווי", r.cost > 0 ? money(Math.max(r.stock, 0) * r.cost) : "אין עלות"], ...(r.stock > 0 && r.daily > 0 ? [["מספיק ל:", daysLeft(r)]] : []), ["נספר", plain.format(r.counted)], ["הגיע", plain.format(r.received)], ["נמכר", plain.format(r.sold)], ["ספירה", `${short(r.counted_at)} ${r.who}`]]);
-      if (r.stock <= 0 || runningOut(r)) row.querySelector(".name").append(" ", el("span", { className: "pill " + (r.stock <= 0 ? "out" : "low"), textContent: r.stock <= 0 ? "אזל" : "עומד להיגמר" })); return row; }) : note("אין מוצרים כאלה."));
+      if (r.stock <= 0 || runningOut(r)) row.querySelector(".name").append(" ", el("span", { className: "pill " + (r.stock <= 0 ? "out" : "low"), textContent: r.stock <= 0 ? "אזל" : "עומד להיגמר" })); return withMin(row, r); }) : note("אין מוצרים כאלה."));
     return out;
   },
   more: async () => [],
@@ -328,11 +343,11 @@ async function showPicked() {
     const found = await read(`items?select=barcode,name,supplier_id,cost,sale_price&barcode=in.(${encodeURIComponent(wanted.map(b => `"${b}"`).join(","))})`);
     const item = found.find(i => i.barcode === code) || found[0];
     if (!item) return ($("picked").classList.add("missing"), show(el("div", { className: "name big", textContent: "מוצר לא נמצא" }), el("div", { textContent: `הברקוד: ${code}. אפשר לסרוק שוב או להקליד את הברקוד.` })));
-    const [supplier, stock, status] = await Promise.all([item.supplier_id === null ? [] : read(`suppliers?select=name&id=eq.${item.supplier_id}`), rpc("stock_now"), rpc("owner_count_status", { p_barcode: item.barcode })]);
+    const [supplier, stock, status, rule] = await Promise.all([item.supplier_id === null ? [] : read(`suppliers?select=name&id=eq.${item.supplier_id}`), rpc("stock_now"), rpc("owner_count_status", { p_barcode: item.barcode }), read(`order_rule?select=min_qty&barcode=eq.${encodeURIComponent(item.barcode)}`)]);
     if (mine === pick) countButtons(status);
     const now = stock.find(s => s.barcode === item.barcode);
     show(el("div", { className: "name big", textContent: item.name }), el("div", { className: "muted", textContent: [item.barcode, supplier[0]?.name].filter(Boolean).join(" · ") }),
-      facts([["מחיר", item.sale_price > 0 ? money(item.sale_price) : "לא רשום"], ["עלות", item.cost > 0 ? money(item.cost) : "לא רשומה"], ["במלאי", now ? plain.format(now.stock) : "עוד לא נספר"], ...(status.counted > 0 ? [["נספר", plain.format(status.counted)]] : [])]));
+      facts([["מחיר", item.sale_price > 0 ? money(item.sale_price) : "לא רשום"], ["עלות", item.cost > 0 ? money(item.cost) : "לא רשומה"], ["במלאי", now ? plain.format(now.stock) : "עוד לא נספר"], ...(status.counted > 0 ? [["נספר", plain.format(status.counted)]] : [])]), minimum({ barcode: item.barcode, name: item.name, min: rule[0] ? rule[0].min_qty : null }));
   } catch (err) { if (mine === pick) { clearPicked(); if (!err.quiet) message(err instanceof TypeError ? "אין חיבור לאינטרנט. כדאי לנסות שוב." : err.message); } }
 }
 $("barcode").onchange = showPicked; $("barcode").oninput = clearPicked;
@@ -349,6 +364,16 @@ $("receive").onsubmit = async e => {
     if (r.error) message(errors[r.error] || "לא נשמר."); else { $("receive").reset(); clearPicked(); message(counting ? `נשמר: ${r.name}, נספרו ביחד ${plain.format(r.counted)}` : `נוסף למלאי: ${r.name}, ${plain.format(qty)}`, true); draw(true); }
   } catch (err) { if (!err.quiet) message(err.status ? err.message : "אין חיבור, ולא בטוח שנשמר. כדאי לבדוק ברשימה לפני שמנסים שוב."); }
   if (button) button.disabled = false;
+};
+$("minAll").ontoggle = async () => {
+  if (!$("minAll").open || $("minSupplier").options.length) return;
+  try { const s = await read("suppliers?select=id,name&order=name"); $("minSupplier").replaceChildren(...s.map(x => el("option", { value: x.id, textContent: x.name }))); } catch (err) { if (!err.quiet) message(err.message); }
+};
+$("minForm").onsubmit = async e => {
+  e.preventDefault(); const clear = e.submitter?.value === "clear", name = $("minSupplier").selectedOptions[0]?.textContent, value = clear ? null : Number($("minQty").value);
+  if (!name || (!clear && $("minQty").value === "")) return message("צריך לבחור ספק ולרשום כמות.");
+  if (!confirm(clear ? `להסיר את המינימום מכל המוצרים של ${name}?\nגם מינימום שנקבע למוצר אחד יוסר.` : `לקבוע מינימום ${plain.format(value)} לכל המוצרים של ${name}?\nמוצרים שכבר יש להם מינימום לא ישתנו.`)) return;
+  try { const n = await rpc("supplier_min", { p_supplier: Number($("minSupplier").value), p_min: value }); $("minQty").value = ""; $("minAll").open = false; await draw(true); message(`${clear ? "המינימום הוסר" : "נקבע מינימום"}: ${count(n)}.`, true); scrollTo(0, 0); } catch (err) { if (!err.quiet) message(err.message); }
 };
 $("link").textContent = new URL("count.html", location.href).href;
 $("addWorker").onsubmit = async e => {
