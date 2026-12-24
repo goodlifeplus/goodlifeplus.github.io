@@ -1,0 +1,161 @@
+"use strict";
+const shekel = new Intl.NumberFormat("he-IL", { style: "currency", currency: "ILS" });
+const plain = new Intl.NumberFormat("he-IL", { maximumFractionDigits: 3 });
+const money = v => "\u2068" + shekel.format(v) + "\u2069";
+const percent = v => "\u2068" + v.toFixed(1) + "%\u2069";
+const iso = d => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+const shift = (day, n) => { const d = new Date(day + "T12:00:00"); d.setDate(d.getDate() + n); return iso(d); };
+const short = day => `${day.slice(8, 10)}.${day.slice(5, 7)}`;
+const WEEKDAYS = ["ראשון", "שני", "שלישי", "רביעי", "חמישי", "שישי", "שבת"];
+const TITLES = { today: "מכירות", items: "מוצרים", suppliers: "ספקים", unsold: "מוצרים שלא נמכרו", stock: "מלאי" };
+let access = "", expires = 0, refreshing = null, tab = "today", turn = 0;
+
+// ---- sign in ----
+function keep(session) { access = session.access_token; expires = Date.now() + (session.expires_in - 60) * 1000; memory.set("refresh", session.refresh_token); }
+function signedOut(text) { access = ""; memory.set("refresh", ""); $("app").hidden = $("nav").hidden = true; $("login").hidden = false; $("view").textContent = ""; message(text || ""); }
+async function token() {
+  if (access && Date.now() < expires) return access;
+  refreshing ??= request("/auth/v1/token?grant_type=refresh_token", { refresh_token: memory.get("refresh") }).then(keep).finally(() => { refreshing = null; });
+  try { await refreshing; } catch (e) { if (e.status) { signedOut("צריך להיכנס שוב."); e.quiet = true; } throw e; }
+  return access;
+}
+const rpc = async (name, args = {}) => request("/rest/v1/rpc/" + name, args, await token());
+
+// ---- small building blocks ----
+const tiles = pairs => el("div", { className: "tiles" }, ...pairs.map(([k, v]) => el("div", { className: "tile" }, el("span", { textContent: k }), el("strong", { textContent: v }))));
+const card = (...c) => el("section", { className: "card" }, ...c);
+const note = text => el("p", { className: "warn", textContent: text });
+const facts = pairs => el("div", { className: "facts" }, ...pairs.map(([k, v]) => el("span", {}, k + " ", el("b", { textContent: v }))));
+const entry = (name, sub, pairs) => el("div", { className: "item" }, el("div", { className: "name", textContent: name }), sub ? el("div", { className: "muted", textContent: sub }) : "", facts(pairs));
+
+function list(rows, draw) {
+  const box = card(); let shown = 0;
+  const more = el("button", { type: "button", className: "wide second", onclick: grow });
+  function grow() { more.remove(); rows.slice(shown, shown += 100).forEach(r => box.append(draw(r))); if (shown < rows.length) { more.textContent = `להציג עוד (${plain.format(rows.length - shown)})`; box.append(more); } }
+  grow(); return box;
+}
+
+function chart(title, points) { // points: [axis label, full label, deals, total]; tap a bar for its details
+  const top = Math.max(...points.map(p => p[3]), 1), detail = el("p", { className: "muted", textContent: "לחיצה על עמודה מציגה פרטים" });
+  const bars = points.map(p => { const text = `${p[1]}: ${money(p[3])}, ${p[2]} עסקאות`;
+    const b = el("button", { type: "button", title: text, onclick() { bars.forEach(x => x.setAttribute("aria-pressed", x === b)); detail.textContent = text; } }, el("i"));
+    b.setAttribute("aria-label", text); b.firstChild.style.height = Math.max(p[3] / top * 100, 0) + "%"; return b; });
+  return card(el("h2", { textContent: title }), el("div", { className: "chart" }, ...bars), el("div", { className: "axis" }, ...points.map((p, i) => el("span", { textContent: points.length > 16 && i % 5 ? "" : p[0] }))), detail);
+}
+
+function totals(rows) {
+  const t = { revenue: 0, cost: 0, profit: 0, costedNet: 0, missing: false };
+  for (const r of rows) { t.revenue += r.revenue; if (r.cost === null) t.missing = true; else { t.cost += r.cost; t.profit += r.profit; t.costedNet += r.net; } }
+  return t;
+}
+const margin = t => t.costedNet > 0 ? percent(t.profit / t.costedNet * 100) : "-";
+const MISSING = "יש מוצרים בלי עלות. הם נכללים במכירות אבל לא ברווח.";
+
+// ---- screens: each returns the elements to show ----
+const screens = {
+  async today() {
+    const day = $("from").value, [times, items] = await Promise.all([rpc("sales_by_time", { p_from: shift(day, -30), p_to: day }), rpc("sales_by_item", { p_from: day, p_to: day })]);
+    const hours = new Map(), days = new Map();
+    for (const r of times) { const d = days.get(r.day) || [0, 0]; days.set(r.day, [d[0] + r.deals, d[1] + r.total]); if (r.day === day) hours.set(r.hour, [r.deals, r.total]); }
+    const out = [], [deals, total] = days.get(day) || [0, 0];
+    if (deals) {
+      const t = totals(items);
+      out.push(tiles([["סך המכירות", money(total)], ["עסקאות", plain.format(deals)], ["ממוצע לעסקה", money(total / deals)], ["רווח גולמי", items.length ? `${money(t.profit)} (${margin(t)})` : "-"]]));
+      if (t.missing) out.push(note(MISSING));
+      const first = Math.min(8, ...hours.keys()), last = Math.max(21, ...hours.keys());
+      out.push(chart("לפי שעה", Array.from({ length: last - first + 1 }, (_, i) => { const h = first + i, v = hours.get(h) || [0, 0]; return [String(h), `${String(h).padStart(2, "0")}:00`, ...v]; })));
+    } else out.push(note("אין מכירות ליום הזה, או שהן עוד לא הגיעו מהקופה."));
+    if (days.size) out.push(chart(`31 הימים עד ${short(day)}`, Array.from({ length: 31 }, (_, i) => { const d = shift(day, i - 30), v = days.get(d) || [0, 0]; return [String(Number(d.slice(8))), `יום ${WEEKDAYS[new Date(d + "T12:00:00").getDay()]} ${short(d)}`, ...v]; })));
+    return out;
+  },
+  async items(group) {
+    let rows = await rpc("sales_by_item", { p_from: $("from").value, p_to: $("to").value });
+    if (!rows.length) return [note("אין מכירות בתאריכים האלה.")];
+    const t = totals(rows), out = [tiles([["מכירות כולל מע״מ", money(t.revenue)], ["עלות", money(t.cost)], ["רווח גולמי", money(t.profit)], ["אחוז רווח", margin(t)]])];
+    if (t.missing) out.push(note(MISSING));
+    if (group === true) {
+      const by = Map.groupBy ? Map.groupBy(rows, r => r.supplier) : rows.reduce((m, r) => m.set(r.supplier, [...(m.get(r.supplier) || []), r]), new Map());
+      const groups = [...by].map(([name, list]) => ({ name: name || "ללא ספק", ...totals(list) })).sort((a, b) => b.revenue - a.revenue);
+      out.push(list(groups, g => entry(g.name, "", [["מכירות", money(g.revenue)], ["עלות", money(g.cost)], ["רווח", money(g.profit)], ["", margin(g)]])));
+    } else out.push(list(rows, r => entry(r.name || r.barcode, `${r.barcode} · ${r.supplier}`, [["כמות", plain.format(r.qty)], ["מכירות", money(r.revenue)], ...(r.cost === null ? [["עלות", "לא רשומה"]] : [["רווח", money(r.profit)], ["", margin(totals([r]))]])])));
+    return out;
+  },
+  suppliers: () => screens.items(true),
+  async unsold() {
+    const rows = bySupplier(await rpc("unsold_items", { p_from: $("from").value, p_to: $("to").value }));
+    return [tiles([["מוצרים שלא נמכרו", plain.format(rows.length)]]), el("p", { className: "muted", textContent: "מהעלות הגבוהה לנמוכה. המכירות שמורות מ-23.11.2026." }),
+      rows.length ? list(rows, r => entry(r.name, `${r.barcode} · ${r.supplier}`, [["עלות", r.cost > 0 ? money(r.cost) : "לא רשומה"], ["מחיר", r.sale_price > 0 ? money(r.sale_price) : "לא רשום"], ["נמכר לאחרונה", r.last_sold ? short(r.last_sold) + "." + r.last_sold.slice(0, 4) : "אין מכירה שמורה"]])) : ""];
+  },
+  async stock() {
+    let rows = await rpc("stock_now");
+    if (!rows.length) return [note("עוד לא נספרו מוצרים. אפשר לפתוח קישור לספירה ולשלוח לעובדות.")];
+    const counted = rows.length; rows = bySupplier(rows);
+    if ($("low").value !== "") rows = rows.filter(r => r.stock <= Number($("low").value));
+    const value = rows.reduce((s, r) => s + Math.max(r.stock, 0) * (r.cost || 0), 0), out = [tiles([["מוצרים ברשימה", `${plain.format(rows.length)} מתוך ${plain.format(counted)}`], ["שווי לפי עלות", money(value)]])];
+    if (rows.some(r => r.stock < 0)) out.push(note("יש מוצרים עם מלאי במינוס. כדאי לספור אותם שוב."));
+    if (rows.length) out.push(list(rows, r => entry(r.name, `${r.barcode} · ${r.supplier}`, [["במלאי", plain.format(r.stock)], ["שווי", r.cost > 0 ? money(Math.max(r.stock, 0) * r.cost) : "אין עלות"], ["נספר", plain.format(r.counted)], ["הגיע", plain.format(r.received)], ["נמכר", plain.format(r.sold)], ["ספירה", `${short(r.counted_at)} ${r.who}`]])));
+    return out;
+  },
+};
+
+function bySupplier(rows) {
+  const chosen = $("supplier").value, names = [...new Set(rows.map(r => r.supplier))].filter(Boolean).sort((a, b) => a.localeCompare(b, "he"));
+  if (chosen && !names.includes(chosen)) names.push(chosen);
+  $("supplier").replaceChildren(el("option", { value: "", textContent: "כל הספקים" }), ...names.map(n => el("option", { value: n, textContent: n })));
+  $("supplier").value = chosen;
+  return chosen ? rows.filter(r => r.supplier === chosen) : rows;
+}
+
+async function draw(keepMessage) {
+  const mine = ++turn;
+  scanner.stop(); if (!keepMessage) message("");
+  $("title").textContent = TITLES[tab];
+  for (const b of $("nav").children) b.dataset.tab === tab ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current");
+  $("range").hidden = tab === "stock"; $("toBox").hidden = tab === "today"; $("stockTools").hidden = tab !== "stock";
+  $("range").querySelectorAll("[data-days]").forEach(b => { b.hidden = tab === "today" && b.dataset.days !== "1"; });
+  $("filters").hidden = !["unsold", "stock"].includes(tab); $("lowBox").hidden = tab !== "stock";
+  $("view").replaceChildren(el("p", { className: "muted", textContent: "טוען..." }));
+  try {
+    const parts = await screens[tab]();
+    const state = await fetch(CONFIG.url + "/rest/v1/sync_state?select=ok_at", { headers: { apikey: CONFIG.key, Authorization: "Bearer " + await token() } }).then(r => r.json()).catch(() => []);
+    if (mine !== turn) return;
+    $("view").replaceChildren(...parts);
+    $("synced").textContent = state[0]?.ok_at ? `עודכן מהקופה: ${short(state[0].ok_at)} ${state[0].ok_at.slice(11, 16)}` : "";
+  } catch (e) { if (mine === turn && !e.quiet) { $("view").textContent = ""; message(e.message || "הייתה תקלה."); } }
+}
+
+function start() { const today = iso(new Date()); $("from").value = $("to").value = today; $("login").hidden = true; $("app").hidden = $("nav").hidden = false; draw(); }
+
+// ---- actions ----
+$("login").onsubmit = async e => {
+  e.preventDefault(); message("");
+  try { keep(await request("/auth/v1/token?grant_type=password", { email: $("email").value.trim(), password: $("password").value })); $("password").value = ""; start(); }
+  catch (err) { message(err.status === 400 ? "המייל או הסיסמה לא נכונים." : err.message); }
+};
+$("logout").onclick = async () => { try { await request("/auth/v1/logout?scope=local", {}, await token()); } catch { /* signed out here anyway */ } signedOut(); };
+$("nav").onclick = e => { const t = e.target.dataset.tab; if (!t) return; if (tab === "today" && t !== "today" && $("from").value === $("to").value) { $("to").value = iso(new Date()); $("from").value = shift($("to").value, -29); } if (t === "today" && tab !== "today") $("from").value = $("to").value = iso(new Date()); tab = t; scrollTo(0, 0); draw(); };
+$("range").onsubmit = e => e.preventDefault();
+$("range").onchange = () => { if (!$("from").value || !$("to").value) return; if (tab === "today") $("to").value = $("from").value; if ($("from").value > $("to").value) return message("התאריך הראשון צריך להיות לפני השני."); draw(); };
+$("range").onclick = e => { const n = Number(e.target.dataset.days); if (!n) return; $("to").value = iso(new Date()); $("from").value = shift($("to").value, 1 - n); draw(); };
+$("filters").onchange = () => draw();
+$("scan").onclick = () => scanner.start(c => { $("barcode").value = c; $("qty").focus(); });
+$("stop").onclick = () => scanner.stop();
+$("receive").onsubmit = async e => {
+  e.preventDefault(); const button = e.submitter; if (button) button.disabled = true;
+  try {
+    const qty = Number($("qty").value), r = await rpc("receive_goods", { p_barcode: $("barcode").value, p_qty: qty });
+    const errors = { not_found: "הברקוד לא נמצא בקטלוג.", not_counted: `${r.name || "המוצר"} עוד לא נספר. קודם סופרים כמה יש, ואז מוסיפים סחורה.`, bad_qty: "הכמות לא תקינה." };
+    if (r.error) message(errors[r.error] || "לא נשמר."); else { $("receive").reset(); message(`נוסף למלאי: ${r.name}, ${plain.format(qty)}`, true); draw(true); }
+  } catch (err) { if (!err.quiet) message(err.status ? err.message : "אין חיבור, ולא בטוח שנשמר. כדאי לבדוק ברשימה לפני שמנסים שוב."); }
+  if (button) button.disabled = false;
+};
+async function link(action) {
+  try { const code = await rpc("count_link", { p_action: action }); $("link").textContent = code ? new URL("count.html#" + code, location.href).href : "הספירה סגורה."; $("copy").hidden = $("closeLink").hidden = !code; }
+  catch (e) { if (!e.quiet) message(e.message); }
+}
+$("links").ontoggle = () => { if ($("links").open) link("get"); };
+$("newLink").onclick = () => link("new"); $("closeLink").onclick = () => link("close");
+$("copy").onclick = async () => { try { await navigator.clipboard.writeText($("link").textContent); message("הקישור הועתק.", true); } catch { message("לא הועתק. אפשר ללחוץ לחיצה ארוכה על הקישור."); } };
+
+if (memory.get("refresh")) token().then(start, e => { if (!e.quiet) { signedOutKeep(e.message); } }); else signedOut();
+function signedOutKeep(text) { message(text); $("view").replaceChildren(el("button", { type: "button", className: "wide", textContent: "לנסות שוב", onclick: () => location.reload() })); $("app").hidden = false; $("range").hidden = true; }

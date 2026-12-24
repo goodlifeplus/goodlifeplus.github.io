@@ -1,0 +1,57 @@
+"use strict";
+const $ = id => document.getElementById(id);
+const el = (tag, props = {}, ...children) => { const e = Object.assign(document.createElement(tag), props); e.append(...children); return e; };
+const memory = { get(k) { try { return localStorage.getItem(k) || ""; } catch { return ""; } },
+  set(k, v) { try { v ? localStorage.setItem(k, v) : localStorage.removeItem(k); } catch { /* private mode */ } } };
+
+function message(text, good) { const m = $("msg"); m.textContent = text; m.className = good ? "good" : "bad"; m.hidden = !text; }
+
+/** Calls the server. Throws an Error with .status (0 = no connection). */
+async function request(path, body, token) {
+  let r;
+  try {
+    const headers = { apikey: CONFIG.key, "Content-Type": "application/json" };
+    if (token) headers.Authorization = "Bearer " + token;
+    r = await fetch(CONFIG.url + path, { method: "POST", headers, body: JSON.stringify(body) });
+  } catch { throw Object.assign(new Error("אין חיבור לאינטרנט. כדאי לנסות שוב."), { status: 0 }); }
+  const data = await r.json().catch(() => null);
+  if (!r.ok) throw Object.assign(new Error("הייתה תקלה. כדאי לנסות שוב."), { status: r.status, data });
+  return data;
+}
+
+/** Barcode scanning with the phone camera. Uses the phone's own reader, or zxing where there is none (iPhone). */
+const scanner = {
+  stream: null, reader: null, timer: null, active: false,
+  stop() {
+    this.active = false; clearInterval(this.timer); this.timer = null;
+    if (this.reader) { this.reader.reset(); this.reader = null; }
+    if (this.stream) { this.stream.getTracks().forEach(t => t.stop()); this.stream = null; }
+    $("video").srcObject = null; $("camera").hidden = true;
+  },
+  async start(onCode) {
+    message("");
+    if (!navigator.mediaDevices) return message("המצלמה לא זמינה כאן. אפשר להקליד את הברקוד.");
+    this.stop(); this.active = true; $("camera").hidden = false;
+    const video = $("video"), want = { video: { facingMode: "environment", width: { ideal: 1280 } } };
+    const found = code => { if (!this.active) return; this.stop(); if (navigator.vibrate) navigator.vibrate(80); onCode(code); };
+    try {
+      const formats = "BarcodeDetector" in window ? await BarcodeDetector.getSupportedFormats() : [];
+      if (formats.includes("ean_13")) {
+        const wanted = ["ean_13", "ean_8", "upc_a", "upc_e", "code_128", "code_39"].filter(f => formats.includes(f));
+        const detector = new BarcodeDetector({ formats: wanted });
+        const stream = await navigator.mediaDevices.getUserMedia(want);
+        if (!this.active) return stream.getTracks().forEach(t => t.stop());
+        this.stream = stream; video.srcObject = stream; await video.play();
+        this.timer = setInterval(async () => { try { const c = await detector.detect(video); if (c.length) found(c[0].rawValue); } catch { /* next frame */ } }, 200);
+      } else {
+        if (!window.ZXing) await new Promise((ok, no) => document.head.append(el("script", { src: "zxing.min.js", onload: ok, onerror: no })));
+        if (!this.active) return;
+        this.reader = new ZXing.BrowserMultiFormatReader();
+        await this.reader.decodeFromConstraints(want, video, r => { if (r) found(r.getText()); });
+      }
+    } catch (e) {
+      this.stop();
+      message(e && e.name === "NotAllowedError" ? "צריך לאשר לדף להשתמש במצלמה." : "הסריקה לא עובדת בטלפון הזה. אפשר להקליד את הברקוד.");
+    }
+  },
+};

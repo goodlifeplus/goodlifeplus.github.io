@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex"><meta name="referrer" content="no-referrer"><title>ספירת מלאי - החיים הטובים פלוס</title>
+<link rel="stylesheet" href="style.css"></head><body><main>
+<p class="brand">החיים הטובים פלוס</p><h1>ספירת מלאי</h1><div id="msg" role="status" hidden></div>
+<section id="who" class="card" hidden><form id="whoForm"><label>השם שלך<input id="whoName" maxlength="40" required autocomplete="given-name"></label><button class="wide">התחלה</button></form></section>
+<section id="find" hidden>
+  <div class="card"><button id="scan" class="wide" type="button">סריקת ברקוד</button>
+    <div id="camera" hidden><video id="video" playsinline muted></video><button id="stop" type="button" class="wide second">סגירת המצלמה</button></div></div>
+  <div class="card"><form id="typeForm"><label>או להקליד ברקוד או שם מוצר<input id="text" autocomplete="off"></label><button class="wide second">חיפוש</button></form><div id="results"></div></div>
+  <p class="muted"><span id="me"></span> · <span id="done">0</span> נספרו בטלפון הזה</p></section>
+<section id="item" class="card" hidden><div class="name big" id="name"></div><div class="muted" id="code" dir="ltr"></div><div class="warn" id="before" hidden></div>
+  <form id="qtyForm"><label>כמה יש?<input id="qty" class="qty" type="number" inputmode="decimal" min="0" max="100000" step="any" required></label>
+    <button id="save" class="wide">שמירה</button><button id="add" type="button" class="wide second" hidden>להוסיף למה שכבר נספר</button>
+    <button id="back" type="button" class="wide second">ביטול</button></form></section>
+</main><script src="config.js"></script><script src="common.js"></script><script src="count.js"></script></body></html>
