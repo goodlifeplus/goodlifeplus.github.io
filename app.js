@@ -7,13 +7,15 @@ const iso = d => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOStri
 const shift = (day, n) => { const d = new Date(day + "T12:00:00"); d.setDate(d.getDate() + n); return iso(d); };
 const short = day => `${day.slice(8, 10)}.${day.slice(5, 7)}`;
 const WEEKDAYS = ["ראשון", "שני", "שלישי", "רביעי", "חמישי", "שישי", "שבת"];
-const TITLES = { today: "מכירות", items: "מוצרים", suppliers: "ספקים", unsold: "מוצרים שלא נמכרו", stock: "מלאי", workers: "עובדות", log: "ספירות ומשלוחים", more: "עוד" };
+const TITLES = { today: "מכירות", items: "מוצרים", order: "הזמנות", unsold: "מוצרים תקועים", stock: "מלאי", workers: "עובדות", log: "ספירות ומשלוחים", more: "עוד" };
+const HISTORY = "2026-11-23", VAT = 1.18;  // first day of saved sales; prices include VAT, costs do not
+let grouped = false, orderFrom = null; const orderQty = new Map();  // typed order quantities by barcode
 let access = "", expires = 0, refreshing = null, tab = "today", turn = 0;
 
 // ---- sign in ----
 let era = 0;  // goes up at every sign-out, so an answer that arrives late cannot sign in again
 function keep(s) { access = s.access_token; expires = Date.now() + (s.expires_in - 60) * 1000; session.set("refresh", s.refresh_token); if (!session.get("used")) session.set("used", String(Date.now())); }
-function signedOut(text) { turn++; era++; refreshing = null;  clearPicked(); $("receive").reset(); scanner.stop(); access = ""; expires = 0; session.set("refresh", ""); session.set("used", ""); $("logout").hidden = true; $("login").reset(); $("title").textContent = "כניסה"; $("app").hidden = $("nav").hidden = true; $("login").hidden = false; $("view").textContent = ""; message(text || ""); }
+function signedOut(text) { turn++; era++; refreshing = null; orderFrom = null; orderQty.clear(); $("search").value = ""; clearPicked(); $("receive").reset(); scanner.stop(); access = ""; expires = 0; session.set("refresh", ""); session.set("used", ""); $("logout").hidden = true; $("login").reset(); $("title").textContent = "כניסה"; $("app").hidden = $("nav").hidden = true; $("login").hidden = false; $("view").textContent = ""; message(text || ""); }
 async function token() {
   if (access && Date.now() < expires) return access;
   const mine = era, gone = () => Object.assign(new Error(""), { quiet: true });
@@ -24,7 +26,35 @@ async function token() {
 }
 const rpc = async (name, args = {}) => request("/rest/v1/rpc/" + name, args, await token());
 
+/** Reads rows from a table. */
+async function read(path) { const r = await fetch(CONFIG.url + "/rest/v1/" + path, { headers: { apikey: CONFIG.key, Authorization: "Bearer " + await token() } }); if (!r.ok) throw new Error("הייתה תקלה. כדאי לנסות שוב."); return r.json(); }
+
 // ---- small building blocks ----
+const weekday = day => WEEKDAYS[new Date(day + "T12:00:00").getDay()];
+const change = p => el("em", { className: p < -0.5 ? "down" : p > 0.5 ? "up" : "", textContent: `${p < -0.5 ? "▼" : p > 0.5 ? "▲" : "="} \u2068${Math.abs(p).toFixed(0)}%\u2069` });
+const count = n => n === 1 ? "מוצר אחד" : `${plain.format(n)} מוצרים`;
+const runningOut = r => r.daily > 0 && r.stock < r.daily * r.cover;
+const daysLeft = r => { const d = Math.max(r.stock, 0) / r.daily; return d <= 0 ? "אזל" : d < 1 ? "פחות מיום" : Math.floor(d) === 1 ? "יום" : `${plain.format(Math.floor(d))} ימים`; };
+function groupBySupplier(rows) { const m = new Map(); for (const r of rows) { const k = r.supplier || "ללא ספק"; m.has(k) ? m.get(k).push(r) : m.set(k, [r]); } return m; }
+/** Things that need attention, each opens to its details. */
+function alerts(h) {
+  const box = (key, kind, title, sub, ...body) => { const d = el("details", { className: "card alert " + kind }, el("summary", {}, el("b", { textContent: title }), el("span", { textContent: sub })), ...body); d.dataset.key = key; return d; }, out = [];
+  const jump = (text, to) => el("button", { type: "button", className: "wide second", textContent: text, onclick: () => go(to) });
+  if (h.counted < h.items) out.push(box("count", "info", h.counted ? "הספירה עוד לא הושלמה" : "עוד לא נספר מלאי", `${plain.format(h.counted)} מתוך ${plain.format(h.items)} מוצרים נספרו`, el("p", { textContent: "בלי ספירה אין לי איך לדעת מה עומד להיגמר ומה להזמין. הכי משתלם להתחיל מהמוצרים שנמכרים הרבה." }), jump("לספירה", "stock")));
+  if (h.low_count) out.push(box("low", "bad", "עומדים להיגמר", count(h.low_count), ...h.low.map(r => entry(r.name, r.supplier, [["במלאי", plain.format(r.stock)], ["מספיק ל:", daysLeft(r)]])), jump("לרשימת ההזמנות", "order")));
+  if (h.loss.length) out.push(box("loss", "bad", "נמכרו בהפסד ב-7 ימים", `${count(h.loss.length)}, ${money(-h.loss.reduce((s, r) => s + r.profit, 0))}`, el("p", { textContent: "המחיר בלי מע״מ היה נמוך מהעלות בקטלוג. כדאי לבדוק מחיר, הנחה או עלות שגויה." }), ...h.loss.slice(0, 30).map(r => entry(r.name, r.barcode, [["הפסד", money(-r.profit)], ["כמות", plain.format(r.qty)]]))));
+  if (h.general > 0) out.push(box("general", "warnbox", "מכירות בלי ברקוד ב-30 יום", `${money(h.general)}, ${percent(h.general / h.month_total * 100)} מהמכירות`, el("p", { textContent: "אלה מכירות שהוקלדו בקופה כ\"מחלקה כללית\". אין לי איך לדעת איזה מוצר נמכר, אז הן לא יורדות מהמלאי ולא נכללות ברווח." })));
+  return out;
+}
+const searchWords = () => { const w = $("search").value.replace(/["\\,()*%_]/g, " ").trim().split(/\s+/).join("*"); return w.length > 1 ? w : ""; };
+/** Any item in the catalog, by name or barcode. */
+async function search(words) {
+  const like = encodeURIComponent(`"*${words}*"`), [items, suppliers, plan] = await Promise.all([read(`items?select=barcode,name,supplier_id,cost,sale_price&or=(name.ilike.${like},barcode.like.${like})&order=name&limit=60`), read("suppliers?select=id,name"), rpc("plan")]);
+  if (!items.length) return [note("לא מצאתי מוצר כזה.")];
+  const by = new Map(plan.map(p => [p.barcode, p])), names = new Map(suppliers.map(s => [s.id, s.name]));
+  return [el("p", { className: "muted", textContent: items.length === 60 ? "60 התוצאות הראשונות. אפשר לדייק את החיפוש." : items.length === 1 ? "תוצאה אחת" : `${plain.format(items.length)} תוצאות` }), list(items, i => { const p = by.get(i.barcode), net = i.sale_price / VAT;
+    return entry(i.name, [i.barcode, names.get(i.supplier_id)].filter(Boolean).join(" · "), [["מחיר", i.sale_price > 0 ? money(i.sale_price) : "לא רשום"], ["עלות", i.cost > 0 ? money(i.cost) : "לא רשומה"], ...(i.sale_price > 0 && i.cost > 0 ? [["רווח ליחידה", `${money(net - i.cost)} (${percent((net - i.cost) / net * 100)})`]] : []), ["במלאי", p && p.stock !== null ? plain.format(p.stock) : "לא נספר"], ["נמכר ב-30 יום", plain.format(p ? p.sold : 0)]]); })];
+}
 const tiles = pairs => el("div", { className: "tiles" }, ...pairs.map(([k, v]) => el("div", { className: "tile" }, el("span", { textContent: k }), el("strong", { textContent: v }))));
 const card = (...c) => el("section", { className: "card" }, ...c);
 const note = text => el("p", { className: "warn", textContent: text });
@@ -60,46 +90,93 @@ const MISSING = "יש מוצרים בלי עלות. הם נכללים במכיר
 // ---- screens: each returns the elements to show ----
 const screens = {
   async today() {
-    const day = $("from").value, [times, items] = await Promise.all([rpc("sales_by_time", { p_from: shift(day, -30), p_to: day }), rpc("sales_by_item", { p_from: day, p_to: day })]);
-    const hours = new Map(), days = new Map();
+    const day = $("from").value, [h, times] = await Promise.all([rpc("home", { p_day: day }), rpc("sales_by_time", { p_from: shift(day, -30), p_to: day })]);
+    const hours = new Map(), days = new Map(), { now, before } = h, avg = k => k.deals ? k.total / k.deals : 0, old = before.deals > 0;
     for (const r of times) { const d = days.get(r.day) || [0, 0]; days.set(r.day, [d[0] + r.deals, d[1] + r.total]); if (r.day === day) hours.set(r.hour, [r.deals, r.total]); }
-    const out = [], [deals, total] = days.get(day) || [0, 0];
-    if (deals) {
-      const t = totals(items);
-      out.push(hero("סך המכירות", money(total)), tiles([["עסקאות", plain.format(deals)], ["ממוצע לעסקה", money(total / deals)], ["רווח גולמי", items.length ? `${money(t.profit)} (${margin(t)})` : "-"]]));
-      if (t.missing) out.push(note(MISSING));
+    const out = [], gain = (a, b) => old && b > 0 && now.deals ? change(a / b * 100 - 100) : "";
+    const box = el("div", { className: "hero two" }, el("div", {}, el("span", { textContent: "מכירות כולל מע״מ" }), el("strong", { textContent: money(now.total) }), gain(now.total, before.total)),
+      el("div", {}, el("span", { textContent: "רווח גולמי" }), el("strong", { textContent: money(now.profit) }), gain(now.profit, before.profit)));
+    if (old && now.deals) box.append(el("p", { textContent: `בהשוואה ליום ${weekday(day)} שעבר${h.partial ? ", עד אותה שעה" : ""}` }));
+    const tile = (name, value, mark) => el("div", { className: "tile" }, el("span", { textContent: name }), el("strong", { textContent: value }), mark);
+    out.push(box, el("div", { className: "tiles" }, tile("עסקאות", plain.format(now.deals), gain(now.deals, before.deals)), tile("ממוצע לעסקה", now.deals ? money(avg(now)) : "-", gain(avg(now), avg(before)))));
+    if (!now.deals) out.push(note("אין מכירות ליום הזה, או שהן עוד לא הגיעו מהקופה."));
+    out.push(...alerts(h));
+    if (now.deals) {
       const first = Math.min(8, ...hours.keys()), last = Math.max(21, ...hours.keys());
-      out.push(chart("לפי שעה", Array.from({ length: last - first + 1 }, (_, i) => { const h = first + i, v = hours.get(h) || [0, 0]; return [String(h), `${String(h).padStart(2, "0")}:00`, ...v]; })));
-    } else out.push(note("אין מכירות ליום הזה, או שהן עוד לא הגיעו מהקופה."));
-    if (days.size) out.push(chart(`31 הימים עד ${short(day)}`, Array.from({ length: 31 }, (_, i) => { const d = shift(day, i - 30), v = days.get(d) || [0, 0]; return [String(Number(d.slice(8))), `יום ${WEEKDAYS[new Date(d + "T12:00:00").getDay()]} ${short(d)}`, ...v]; })));
+      out.push(chart("לפי שעה", Array.from({ length: last - first + 1 }, (_, i) => { const n = first + i, v = hours.get(n) || [0, 0]; return [String(n), `${String(n).padStart(2, "0")}:00`, ...v]; })));
+    }
+    if (days.size) out.push(chart(`31 הימים עד ${short(day)}`, Array.from({ length: 31 }, (_, i) => { const d = shift(day, i - 30), v = days.get(d) || [0, 0]; return [String(Number(d.slice(8))), `יום ${weekday(d)} ${short(d)}`, ...v]; })));
     return out;
   },
-  async items(group) {
-    let rows = await rpc("sales_by_item", { p_from: $("from").value, p_to: $("to").value });
+  async items() {
+    const words = searchWords();
+    if (words) return search(words);
+    const rows = await rpc("sales_by_item", { p_from: $("from").value, p_to: $("to").value });
     if (!rows.length) return [note("אין מכירות בתאריכים האלה.")];
     const t = totals(rows), out = [hero("מכירות כולל מע״מ", money(t.revenue)), tiles([["עלות", money(t.cost)], ["רווח גולמי", money(t.profit)], ["אחוז רווח", margin(t)]])];
     if (t.missing) out.push(note(MISSING));
-    if (group === true) {
-      const by = Map.groupBy ? Map.groupBy(rows, r => r.supplier) : rows.reduce((m, r) => m.set(r.supplier, [...(m.get(r.supplier) || []), r]), new Map());
-      const groups = [...by].map(([name, list]) => ({ name: name || "ללא ספק", ...totals(list) })).sort((a, b) => b.revenue - a.revenue);
+    if (grouped) {
+      const groups = [...groupBySupplier(rows)].map(([name, list]) => ({ name, ...totals(list) })).sort((a, b) => b.revenue - a.revenue);
       out.push(list(groups, g => entry(g.name, "", [["מכירות", money(g.revenue)], ["עלות", money(g.cost)], ["רווח", money(g.profit)], ["", margin(g)]])));
-    } else out.push(list(rows, r => entry(r.name || r.barcode, `${r.barcode} · ${r.supplier}`, [["מכירות", money(r.revenue)], ["כמות", plain.format(r.qty)], ...(r.cost === null ? [["עלות", "לא רשומה"]] : [["רווח", money(r.profit)], ["", margin(totals([r]))]])])));
+    } else {
+      const value = { revenue: r => r.revenue, profit: r => r.profit ?? -Infinity, qty: r => r.qty }[$("sort").value];
+      rows.sort((a, b) => value(b) - value(a));
+      out.push(list(rows, r => entry(r.name || r.barcode, `${r.barcode} · ${r.supplier}`, [["מכירות", money(r.revenue)], ["כמות", plain.format(r.qty)], ...(r.cost === null ? [["עלות", "לא רשומה"]] : [["רווח", money(r.profit)], ["", margin(totals([r]))]])])));
+    }
     return out;
   },
-  suppliers: () => screens.items(true),
+  async order() {
+    const rows = (await rpc("plan")).filter(r => r.daily > 0 && (r.stock === null || runningOut(r))), groups = groupBySupplier(rows);
+    if (!rows.length) return [note("אין כרגע מה להזמין.")];
+    const split = list => [list.filter(r => r.stock !== null), list.filter(r => r.stock === null)];
+    if (!groups.has(orderFrom)) {
+      orderFrom = null;
+      const all = [...groups].map(([name, list]) => [name, ...split(list).map(l => l.length)]).sort((a, b) => b[1] - a[1] || b[2] - a[2]);
+      return [el("p", { className: "muted", textContent: "בוחרים ספק, בודקים את הכמויות ושולחים." }), ...all.map(([name, low, unknown]) => el("button", { type: "button", className: "menu", onclick() { orderFrom = name; scrollTo(0, 0); draw(); } },
+        el("div", { className: "grow" }, el("div", { className: "name", textContent: name }), el("div", { className: "muted", textContent: `${plain.format(low)} להזמין · ${plain.format(unknown)} עוד לא נספרו` })), low ? el("b", { className: "pill out", textContent: plain.format(low) }) : ""))];
+    }
+    const mine = groups.get(orderFrom), [low, unknown] = split(mine), target = Number($("target").value), sum = el("strong");
+    const wanted = r => orderQty.has(r.barcode) ? orderQty.get(r.barcode) : r.stock === null ? 0 : Math.max(1, Math.ceil(r.daily * Math.max(target, r.cover) - Math.max(r.stock, 0)));
+    const chosen = () => mine.map(r => [r, wanted(r)]).filter(([, n]) => n > 0);
+    const send = el("button", { type: "button", className: "wide whatsapp", textContent: "שליחה בוואטסאפ", onclick() { open("https://wa.me/?text=" + encodeURIComponent(text()), "_blank", "noopener"); } });
+    const copy = el("button", { type: "button", className: "wide second", textContent: "העתקת ההזמנה", async onclick() { try { await navigator.clipboard.writeText(text()); message("ההזמנה הועתקה.", true); } catch { message("לא הועתק."); } } });
+    const text = () => `שלום, הזמנה מהחנות "החיים הטובים פלוס"\nתאריך: ${short(iso(new Date()))}.${iso(new Date()).slice(0, 4)}\n\n` + chosen().map(([r, n], i) => `${i + 1}. ${r.name}\nברקוד: ${r.barcode}\nכמות: ${n}`).join("\n\n") + "\n\nתודה!";
+    const update = () => { const c = chosen(); sum.textContent = `${count(c.length)} · ${money(c.reduce((s, [r, n]) => s + n * (r.cost || 0), 0))}`; send.disabled = copy.disabled = !c.length; };
+    const line = r => {
+      const qty = el("input", { type: "number", inputMode: "numeric", min: 0, max: 100000, step: 1, value: wanted(r) || "", placeholder: "0", className: "order", ariaLabel: `כמות להזמנה: ${r.name}`, oninput() { orderQty.set(r.barcode, Math.max(0, Math.floor(Number(qty.value) || 0))); update(); } });
+      const row = el("div", { className: "item" }, el("div", { className: "top" }, el("div", {}, el("div", { className: "name", textContent: r.name }), el("div", { className: "muted", textContent: r.barcode })), qty),
+        facts([["במלאי", r.stock === null ? "לא נספר" : plain.format(r.stock)], ...(r.stock === null ? [] : [["מספיק ל:", daysLeft(r)]]), ["נמכר ב-30 יום", plain.format(r.sold)]]));
+      if (r.stock !== null) row.append(el("label", { className: "inline" }, "להתריע כשנשאר ל ", el("select", { async onchange(e) { try { await rpc("order_cover", { p_barcode: r.barcode, p_days: Number(e.target.value) }); message("נשמר.", true); draw(true); } catch (err) { if (!err.quiet) message(err.message); } } },
+        ...[...new Set([3, 7, 14, 21, 30, r.cover])].sort((a, b) => a - b).map(n => el("option", { value: n, textContent: `${n} ימים`, selected: n === r.cover })))));
+      return row;
+    };
+    const out = [el("button", { type: "button", className: "wide second back", textContent: "חזרה לכל הספקים", onclick() { orderFrom = null; draw(); } }), el("h2", { className: "section", textContent: orderFrom })];
+    if (low.length) out.push(card(el("h2", { textContent: "כדאי להזמין" }), ...low.map(line)));
+    if (unknown.length) out.push(card(el("h2", { textContent: "נמכרים, אבל עוד לא נספרו" }), el("p", { className: "muted", textContent: "אין לי מלאי שלהם, אז אין הצעה לכמות. אפשר לרשום לבד." }), ...unknown.map(line)));
+    out.push(card(el("div", { className: "muted", textContent: "סך ההזמנה, לפי עלות לפני מע״מ" }), sum, send, copy, el("p", { className: "muted", textContent: "העלות לא נשלחת לספק." })));
+    update(); return out;
+  },
   async unsold() {
-    const rows = bySupplier(await rpc("unsold_items", { p_from: $("from").value, p_to: $("to").value }));
-    return [tiles([["מוצרים שלא נמכרו", plain.format(rows.length)]]), el("p", { className: "muted", textContent: "מהעלות הגבוהה לנמוכה. המכירות שמורות מ-23.11.2026." }),
-      rows.length ? list(rows, r => entry(r.name, `${r.barcode} · ${r.supplier}`, [["עלות", r.cost > 0 ? money(r.cost) : "לא רשומה"], ["מחיר", r.sale_price > 0 ? money(r.sale_price) : "לא רשום"], ["נמכר לאחרונה", r.last_sold ? short(r.last_sold) + "." + r.last_sold.slice(0, 4) : "אין מכירה שמורה"]])) : ""];
+    const n = Number($("unsoldDays").value), today = iso(new Date());
+    let [rows, stock] = await Promise.all([rpc("unsold_items", { p_from: shift(today, 1 - n), p_to: today }), rpc("stock_now")]);
+    const have = new Map(stock.map(s => [s.barcode, s.stock])), tied = r => have.has(r.barcode) ? Math.max(have.get(r.barcode), 0) * (r.cost || 0) : null;
+    rows = bySupplier(rows).filter(r => have.get(r.barcode) !== 0).sort((a, b) => (tied(b) ?? -1) - (tied(a) ?? -1));
+    const out = [hero("כסף תקוע במדף, לפי עלות", money(rows.reduce((s, r) => s + (tied(r) || 0), 0))), tiles([["מוצרים שלא נמכרו", plain.format(rows.length)], ["מהם נספרו", plain.format(rows.filter(r => have.has(r.barcode)).length)]])];
+    if (shift(today, 1 - n) < HISTORY) out.push(note(`המכירות שמורות רק מ-${short(HISTORY)}.${HISTORY.slice(0, 4)}, אז עוד אין ${n} ימים מלאים לבדיקה.`));
+    if (rows.length) out.push(list(rows, r => entry(r.name, `${r.barcode} · ${r.supplier}`, [have.has(r.barcode) ? ["כסף תקוע", money(tied(r))] : ["מלאי", "לא נספר"], ...(have.has(r.barcode) ? [["במלאי", plain.format(have.get(r.barcode))]] : []), ["עלות", r.cost > 0 ? money(r.cost) : "לא רשומה"], ["נמכר לאחרונה", r.last_sold ? short(r.last_sold) + "." + r.last_sold.slice(0, 4) : "אין מכירה שמורה"]])));
+    return out;
   },
   async stock() {
-    let rows = await rpc("stock_now"); $("how").open = !rows.length;
+    let [rows, plan] = await Promise.all([rpc("stock_now"), rpc("plan")]); $("how").open = !rows.length;
     if (!rows.length) return [note("עוד לא נספרו מוצרים. סורקים מוצר, רושמים כמה יש ולוחצים על הכפתור הכחול. מכאן כל מכירה בקופה תוריד מהמלאי לבד.")];
-    const counted = rows.length; rows = bySupplier(rows);
-    if ($("low").value !== "") rows = rows.filter(r => r.stock <= Number($("low").value));
-    const value = rows.reduce((s, r) => s + Math.max(r.stock, 0) * (r.cost || 0), 0), out = [hero("שווי המלאי לפי עלות", money(value)), tiles([["מוצרים ברשימה", `${plain.format(rows.length)} מתוך ${plain.format(counted)}`]])];
+    const by = new Map(plan.map(p => [p.barcode, p]));
+    rows = bySupplier(rows.map(r => ({ daily: 0, cover: 7, ...by.get(r.barcode), ...r })));
+    const out = [hero("שווי המלאי לפי עלות", money(rows.reduce((s, r) => s + Math.max(r.stock, 0) * (r.cost || 0), 0))), tiles([["מוצרים שנספרו", plain.format(rows.length)], ["אזלו", plain.format(rows.filter(r => r.stock <= 0).length)], ["עומדים להיגמר", plain.format(rows.filter(r => r.stock > 0 && runningOut(r)).length)]])];
     if (rows.some(r => r.stock < 0)) out.push(note("יש מוצרים עם מלאי במינוס. כדאי לספור אותם שוב."));
-    if (rows.length) out.push(list(rows, r => entry(r.name, `${r.barcode} · ${r.supplier}`, [["במלאי", plain.format(r.stock)], ["שווי", r.cost > 0 ? money(Math.max(r.stock, 0) * r.cost) : "אין עלות"], ["נספר", plain.format(r.counted)], ["הגיע", plain.format(r.received)], ["נמכר", plain.format(r.sold)], ["ספירה", `${short(r.counted_at)} ${r.who}`]])));
+    const keep = { out: r => r.stock <= 0, low: r => r.stock > 0 && runningOut(r), minus: r => r.stock < 0 }[$("state").value];
+    if (keep) rows = rows.filter(keep);
+    out.push(rows.length ? list(rows, r => { const row = entry(r.name, `${r.barcode} · ${r.supplier}`, [["במלאי", plain.format(r.stock)], ["שווי", r.cost > 0 ? money(Math.max(r.stock, 0) * r.cost) : "אין עלות"], ...(r.stock > 0 && r.daily > 0 ? [["מספיק ל:", daysLeft(r)]] : []), ["נספר", plain.format(r.counted)], ["הגיע", plain.format(r.received)], ["נמכר", plain.format(r.sold)], ["ספירה", `${short(r.counted_at)} ${r.who}`]]);
+      if (r.stock <= 0 || runningOut(r)) row.querySelector(".name").append(" ", el("span", { className: "pill " + (r.stock <= 0 ? "out" : "low"), textContent: r.stock <= 0 ? "אזל" : "עומד להיגמר" })); return row; }) : note("אין מוצרים כאלה."));
     return out;
   },
   more: async () => [],
@@ -149,15 +226,19 @@ async function draw(keepMessage, silent) {
   if (!silent) { scanner.stop(); if (!keepMessage) message(""); }
   $("title").textContent = TITLES[tab];
   for (const b of $("nav").children) b.dataset.tab === (["unsold", "workers", "log"].includes(tab) ? "more" : tab) ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current");
-  $("range").hidden = ["stock", "workers", "log", "more"].includes(tab); $("moreTools").hidden = tab !== "more"; $("range").classList.toggle("one", tab === "today"); $("workerTools").hidden = tab !== "workers"; $("toBox").hidden = tab === "today"; $("stockTools").hidden = tab !== "stock";
+  $("range").hidden = ["stock", "workers", "log", "more", "order", "unsold"].includes(tab) || (tab === "items" && Boolean(searchWords())); $("moreTools").hidden = tab !== "more"; $("range").classList.toggle("one", tab === "today"); $("workerTools").hidden = tab !== "workers"; $("toBox").hidden = tab === "today"; $("fromText").textContent = tab === "today" ? `יום ${weekday($("from").value)}` : "מתאריך"; $("stockTools").hidden = tab !== "stock";
   $("range").querySelectorAll("[data-days]").forEach(b => { b.hidden = tab === "today" && b.dataset.days !== "1"; });
-  $("filters").hidden = !["unsold", "stock"].includes(tab); $("lowBox").hidden = tab !== "stock";
+  $("prev").hidden = $("next").hidden = tab !== "today"; $("next").disabled = $("from").value >= iso(new Date());
+  $("itemTools").hidden = tab !== "items"; $("sortBox").hidden = tab !== "items" || grouped || Boolean(searchWords()); $("groups").hidden = Boolean(searchWords());
+  $("filters").hidden = !["unsold", "stock", "order"].includes(tab); $("supplierBox").hidden = tab === "order"; $("stateBox").hidden = tab !== "stock"; $("unsoldBox").hidden = tab !== "unsold"; $("targetBox").hidden = tab !== "order";
   if (!silent) $("view").replaceChildren(el("p", { className: "muted", textContent: "טוען..." }));
   try {
     const parts = await screens[tab]();
     const state = await fetch(CONFIG.url + "/rest/v1/sync_state?select=ok_at", { headers: { apikey: CONFIG.key, Authorization: "Bearer " + await token() } }).then(r => r.json()).catch(() => []);
     if (mine !== turn) return;
+    const opened = [...$("view").querySelectorAll("details[open]")].map(d => d.dataset.key);
     $("view").replaceChildren(...parts);
+    if (silent) $("view").querySelectorAll("details").forEach(d => { d.open = opened.includes(d.dataset.key); });
     $("synced").textContent = state[0]?.ok_at ? `עודכן מהקופה: ${short(state[0].ok_at)} ${state[0].ok_at.slice(11, 16)}` : "";
   } catch (e) { if (mine === turn && !e.quiet && !silent) { $("view").textContent = ""; message(e.message || "הייתה תקלה."); } }
 }
@@ -181,7 +262,13 @@ async function signOut(text) {
 }
 $("logout").onclick = () => signOut();
 const expired = autoSignOut(() => session.get("refresh"), signOut, 5);
-$("nav").onclick = $("moreTools").onclick = $("openLog").onclick = e => { const t = e.target.closest("[data-tab]")?.dataset.tab; if (!t) return; if (tab === "today" && t !== "today" && $("from").value === $("to").value) { $("to").value = iso(new Date()); $("from").value = shift($("to").value, -29); } if (t === "today" && tab !== "today") $("from").value = $("to").value = iso(new Date()); tab = t; scrollTo(0, 0); draw(); };
+function go(t) { if (tab === "today" && t !== "today" && $("from").value === $("to").value) { $("to").value = iso(new Date()); $("from").value = shift($("to").value, -29); } if (t === "today" && tab !== "today") $("from").value = $("to").value = iso(new Date()); tab = t; orderFrom = null; scrollTo(0, 0); draw(); }
+$("nav").onclick = $("moreTools").onclick = $("openLog").onclick = e => { const t = e.target.closest("[data-tab]")?.dataset.tab; if (t) go(t); };
+$("prev").onclick = $("next").onclick = e => { $("from").value = $("to").value = shift($("from").value, e.currentTarget.id === "prev" ? -1 : 1); draw(); };
+let typing = 0;
+$("search").oninput = () => { clearTimeout(typing); typing = setTimeout(() => { if (tab === "items" && session.get("refresh")) draw(); }, 350); };
+$("sort").onchange = () => draw();
+$("groups").onclick = e => { if (!e.target.dataset.by) return; grouped = e.target.dataset.by === "supplier"; for (const b of $("groups").children) b.setAttribute("aria-pressed", b === e.target); draw(); };
 $("range").onsubmit = e => e.preventDefault();
 $("range").onchange = () => { if (!$("from").value || !$("to").value) return; if (tab === "today") $("to").value = $("from").value; if ($("from").value > $("to").value) return message("התאריך הראשון צריך להיות לפני השני."); draw(); };
 $("range").onclick = e => { const n = Number(e.target.dataset.days); if (!n) return; $("to").value = iso(new Date()); $("from").value = shift($("to").value, 1 - n); draw(); };
@@ -211,11 +298,10 @@ async function showPicked() {
   show(el("div", { className: "muted", textContent: "מחפש את המוצר..." }));
   try {
     const wanted = [...new Set([code, code.replace(/^0+/, ""), "0" + code, "00" + code])].filter(Boolean);
-    const get = async path => { const r = await fetch(CONFIG.url + "/rest/v1/" + path, { headers: { apikey: CONFIG.key, Authorization: "Bearer " + await token() } }); if (!r.ok) throw new Error("הייתה תקלה. כדאי לנסות שוב."); return r.json(); };
-    const found = await get(`items?select=barcode,name,supplier_id,cost,sale_price&barcode=in.(${encodeURIComponent(wanted.map(b => `"${b}"`).join(","))})`);
+    const found = await read(`items?select=barcode,name,supplier_id,cost,sale_price&barcode=in.(${encodeURIComponent(wanted.map(b => `"${b}"`).join(","))})`);
     const item = found.find(i => i.barcode === code) || found[0];
     if (!item) return ($("picked").classList.add("missing"), show(el("div", { className: "name big", textContent: "מוצר לא נמצא" }), el("div", { textContent: `הברקוד: ${code}. אפשר לסרוק שוב או להקליד את הברקוד.` })));
-    const [supplier, stock, status] = await Promise.all([item.supplier_id === null ? [] : get(`suppliers?select=name&id=eq.${item.supplier_id}`), rpc("stock_now"), rpc("owner_count_status", { p_barcode: item.barcode })]);
+    const [supplier, stock, status] = await Promise.all([item.supplier_id === null ? [] : read(`suppliers?select=name&id=eq.${item.supplier_id}`), rpc("stock_now"), rpc("owner_count_status", { p_barcode: item.barcode })]);
     if (mine === pick) countButtons(status);
     const now = stock.find(s => s.barcode === item.barcode);
     show(el("div", { className: "name big", textContent: item.name }), el("div", { className: "muted", textContent: [item.barcode, supplier[0]?.name].filter(Boolean).join(" · ") }),

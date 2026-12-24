@@ -4,14 +4,17 @@
 <meta name="theme-color" content="#f3f5f9" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#0f131a" media="(prefers-color-scheme: dark)">
 <meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="החיים הטובים">
 <link rel="manifest" href="app.webmanifest"><link rel="icon" href="icon-192.png"><link rel="apple-touch-icon" href="icon-180.png">
-<link rel="stylesheet" href="style.css?v=9"></head><body><main>
+<link rel="stylesheet" href="style.css?v=10"></head><body><main>
 <div class="head"><p class="brand"><img src="icon-192.png" alt="">החיים הטובים פלוס</p><button id="logout" type="button" class="second" hidden>יציאה</button></div><h1 id="title">נתוני החנות</h1><div id="msg" role="status" hidden></div>
 <form id="login" hidden><img class="logo" src="icon-192.png" alt=""><div class="card"><label>מייל<input id="email" type="email" autocomplete="username" required dir="ltr"></label>
   <label>סיסמה<input id="password" type="password" autocomplete="current-password" required dir="ltr"></label><button class="wide">כניסה</button></div><div class="install"></div></form>
 <div id="app" hidden>
   <div class="fresh"><span id="synced" class="muted"></span><button id="refresh" type="button" class="second">רענון</button></div>
+  <section id="itemTools" hidden><input id="search" type="search" placeholder="חיפוש מוצר: שם או ברקוד" aria-label="חיפוש מוצר" autocomplete="off" enterkeyhint="search">
+    <div id="groups" class="segment"><button type="button" data-by="item" aria-pressed="true">לפי מוצר</button><button type="button" data-by="supplier" aria-pressed="false">לפי ספק</button></div></section>
   <form id="range" class="card"><div class="row"><button type="button" class="second" data-days="1">היום</button><button type="button" class="second" data-days="7">7 ימים</button><button type="button" class="second" data-days="30">30 ימים</button></div>
-    <div class="row" style="margin-top:10px"><label>מתאריך<input id="from" type="date" required></label><label id="toBox">עד תאריך<input id="to" type="date" required></label></div></form>
+    <div class="row" style="margin-top:10px"><button id="prev" type="button" class="second step" aria-label="היום הקודם"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button><label><span id="fromText">מתאריך</span><input id="from" type="date" required></label><button id="next" type="button" class="second step" aria-label="היום הבא"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button><label id="toBox">עד תאריך<input id="to" type="date" required></label></div>
+    <label id="sortBox" style="margin:10px 0 0">סדר<select id="sort"><option value="revenue">לפי מכירות</option><option value="profit">לפי רווח</option><option value="qty">לפי כמות</option></select></label></form>
   <section id="stockTools" hidden>
     <form id="receive" class="card"><button id="scan" type="button" class="wide scan"><svg viewBox="0 0 24 24"><path d="M3 8V5a2 2 0 0 1 2-2h3M16 3h3a2 2 0 0 1 2 2v3M21 16v3a2 2 0 0 1-2 2h-3M8 21H5a2 2 0 0 1-2-2v-3M7 8v8M11 8v8M14 8v8M17 8v8"/></svg>סריקת מוצר</button>
       <div id="camera" hidden><video id="video" playsinline muted></video><button id="stop" type="button" class="wide second">סגירת המצלמה</button></div>
@@ -32,10 +35,10 @@
   <section id="moreTools" hidden>
     <button type="button" class="menu" data-tab="workers"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6M16 4.8a3.5 3.5 0 0 1 0 6.4M18 14.500c2.2.8 3.5 2.8 3.5 5.5"/></svg>עובדות</button>
     <button type="button" class="menu" data-tab="log"><svg viewBox="0 0 24 24"><path d="M9 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-3M9 3h6v4H9zM8 12h8M8 16h5"/></svg>ספירות ומשלוחים</button>
-    <button type="button" class="menu" data-tab="unsold"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>מוצרים שלא נמכרו</button>
+    <button type="button" class="menu" data-tab="unsold"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>מוצרים תקועים</button>
     <div class="install"></div></section>
-  <div id="filters" class="card row" hidden><label>ספק<select id="supplier"></select></label><label id="lowBox">רק אם נשארו עד<input id="low" type="number" inputmode="numeric" min="0"></label></div>
+  <div id="filters" class="card row" hidden><label id="supplierBox">ספק<select id="supplier"></select></label><label id="stateBox">להציג<select id="state"><option value="">הכל</option><option value="low">עומדים להיגמר</option><option value="out">אזלו</option><option value="minus">במינוס</option></select></label><label id="unsoldBox">לא נמכרו<select id="unsoldDays"><option value="30">30 ימים</option><option value="60">60 ימים</option><option value="90">90 ימים</option></select></label><label id="targetBox">להזמין מלאי ל<select id="target"><option value="14">14 ימים</option><option value="30">30 ימים</option><option value="45">45 ימים</option></select></label></div>
   <div id="view"></div>
 </div></main>
-<nav id="nav" hidden><button data-tab="today"><svg viewBox="0 0 24 24"><path d="M5 20v-9M11 20V5M17 20v-7M21 20H2"/></svg>היום</button><button data-tab="items"><svg viewBox="0 0 24 24"><path d="M12 3h7a2 2 0 0 1 2 2v7l-9 9-9-9z"/><circle cx="16.5" cy="7.5" r="1"/></svg>מוצרים</button><button data-tab="stock"><svg viewBox="0 0 24 24"><path d="M12 3l9 4.5v9L12 21l-9-4.5v-9zM3 7.5l9 4.5 9-4.5M12 12v9"/></svg>מלאי</button><button data-tab="suppliers"><svg viewBox="0 0 24 24"><path d="M5 18H2V6h12v12H9M14 10h4l4 4v4h-2.500M14 18h1.500"/><circle cx="7" cy="18" r="2"/><circle cx="17.5" cy="18" r="2"/></svg>ספקים</button><button data-tab="more"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>עוד</button></nav>
-<script src="config.js?v=9"></script><script src="common.js?v=9"></script><script src="app.js?v=9"></script></body></html>
+<nav id="nav" hidden><button data-tab="today"><svg viewBox="0 0 24 24"><path d="M5 20v-9M11 20V5M17 20v-7M21 20H2"/></svg>היום</button><button data-tab="items"><svg viewBox="0 0 24 24"><path d="M12 3h7a2 2 0 0 1 2 2v7l-9 9-9-9z"/><circle cx="16.5" cy="7.5" r="1"/></svg>מוצרים</button><button data-tab="stock"><svg viewBox="0 0 24 24"><path d="M12 3l9 4.5v9L12 21l-9-4.5v-9zM3 7.5l9 4.5 9-4.5M12 12v9"/></svg>מלאי</button><button data-tab="order"><svg viewBox="0 0 24 24"><path d="M5 18H2V6h12v12H9M14 10h4l4 4v4h-2.500M14 18h1.500"/><circle cx="7" cy="18" r="2"/><circle cx="17.5" cy="18" r="2"/></svg>הזמנות</button><button data-tab="more"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>עוד</button></nav>
+<script src="config.js?v=10"></script><script src="common.js?v=10"></script><script src="app.js?v=10"></script></body></html>
