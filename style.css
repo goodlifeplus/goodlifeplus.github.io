@@ -17,9 +17,10 @@ button.wide{width:100%;margin-top:8px}button.second{background:#e4eefb;color:#1d
 .chart button[aria-pressed=true]{background:#ecebe6}.chart i{display:block;width:100%;max-width:24px;background:#2a78d6;border-radius:4px 4px 0 0}
 .axis{display:flex;gap:2px;direction:ltr;font-size:11px;color:#5d5c57}.axis span{flex:1;text-align:center}
 nav{position:fixed;inset:auto 0 0 0;background:#fff;border-top:1px solid #e2e1dc;display:flex;padding:6px 4px calc(6px + env(safe-area-inset-bottom))}
-nav button{flex:1;padding:12px 2px;background:none;color:#1d1d1b;font-size:15px;font-weight:400}nav button[aria-current]{background:#e4eefb;font-weight:700}
+nav button{flex:1 1 auto;padding:12px 1px;background:none;color:#1d1d1b;font-size:14px;white-space:nowrap;font-weight:400}nav button[aria-current]{background:#e4eefb;font-weight:700}
 #msg{border-radius:10px;padding:11px;margin-bottom:12px}#msg.good{background:#e6f4e8}#msg.bad{background:#fbe6e3}
 .warn{background:#fff7e0;border-radius:10px;padding:10px;margin:10px 0}
 video{width:100%;max-height:45vh;object-fit:cover;border-radius:10px;background:#000;margin-top:8px}
+.head{display:flex;justify-content:space-between;align-items:center;min-height:44px}.head button{padding:8px 14px}
 .brand{margin:4px 0 0;color:#1f5fae;font-weight:700}
 .qty{font-size:30px;text-align:center}.link{direction:ltr;word-break:break-all;font-size:13px}

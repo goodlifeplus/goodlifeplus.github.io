@@ -1,8 +1,8 @@
 <!DOCTYPE html>
 <html lang="he" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="robots" content="noindex"><meta name="referrer" content="no-referrer"><title>החיים הטובים פלוס</title>
-<link rel="stylesheet" href="style.css"></head><body><main>
-<p class="brand">החיים הטובים פלוס</p><h1 id="title">נתוני החנות</h1><div id="msg" role="status" hidden></div>
+<link rel="stylesheet" href="style.css?v=2"></head><body><main>
+<div class="head"><p class="brand">החיים הטובים פלוס</p><button id="logout" type="button" class="second" hidden>יציאה</button></div><h1 id="title">נתוני החנות</h1><div id="msg" role="status" hidden></div>
 <form id="login" class="card" hidden><label>מייל<input id="email" type="email" autocomplete="username" required dir="ltr"></label>
   <label>סיסמה<input id="password" type="password" autocomplete="current-password" required dir="ltr"></label><button class="wide">כניסה</button></form>
 <div id="app" hidden>
@@ -13,11 +13,13 @@
       <div id="camera" hidden><video id="video" playsinline muted></video><button id="stop" type="button" class="wide second">סגירת המצלמה</button></div>
       <div class="row" style="margin-top:10px"><label>ברקוד<input id="barcode" inputmode="numeric" autocomplete="off" required dir="ltr"></label><label>כמה הגיע<input id="qty" type="number" inputmode="decimal" min="0.001" max="100000" step="any" required></label></div>
       <button class="wide">להוסיף למלאי</button></form>
-    <details class="card" id="links"><summary>קישור לספירה, לעובדות</summary><p id="link" class="link"></p>
-      <button id="copy" type="button" class="wide" hidden>העתקת הקישור</button><button id="newLink" type="button" class="wide second">קישור חדש (הקודם יפסיק לעבוד)</button>
-      <button id="closeLink" type="button" class="wide second" hidden>סגירת הספירה</button></details></section>
+  </section>
+  <section id="workerTools" hidden>
+    <div class="card"><h2>הקישור לספירה, לעובדות</h2><p id="link" class="link"></p><button id="copy" type="button" class="wide second">העתקת הקישור</button></div>
+    <form id="addWorker" class="card"><h2>עובדת חדשה</h2><label>שם משתמש<input id="workerName" minlength="2" maxlength="40" autocomplete="off" required></label>
+      <label>סיסמה, לפחות 6 תווים<input id="workerPass" minlength="6" maxlength="72" autocomplete="off" autocapitalize="off" spellcheck="false" required dir="ltr"></label><button class="wide">הוספה</button></form></section>
   <div id="filters" class="card row" hidden><label>ספק<select id="supplier"></select></label><label id="lowBox">רק אם נשארו עד<input id="low" type="number" inputmode="numeric" min="0"></label></div>
-  <div id="view"></div><p class="muted"><span id="synced"></span> <button id="logout" type="button" class="second">יציאה</button></p>
+  <div id="view"></div><p class="muted"><span id="synced"></span></p>
 </div></main>
-<nav id="nav" hidden><button data-tab="today">היום</button><button data-tab="items">מוצרים</button><button data-tab="suppliers">ספקים</button><button data-tab="unsold">לא נמכרו</button><button data-tab="stock">מלאי</button></nav>
-<script src="config.js"></script><script src="common.js"></script><script src="app.js"></script></body></html>
+<nav id="nav" hidden><button data-tab="today">היום</button><button data-tab="items">מוצרים</button><button data-tab="suppliers">ספקים</button><button data-tab="unsold">לא נמכרו</button><button data-tab="stock">מלאי</button><button data-tab="workers">עובדות</button></nav>
+<script src="config.js?v=2"></script><script src="common.js?v=2"></script><script src="app.js?v=2"></script></body></html>

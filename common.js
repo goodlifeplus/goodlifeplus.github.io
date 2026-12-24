@@ -46,7 +46,8 @@ const scanner = {
       } else {
         if (!window.ZXing) await new Promise((ok, no) => document.head.append(el("script", { src: "zxing.min.js", onload: ok, onerror: no })));
         if (!this.active) return;
-        this.reader = new ZXing.BrowserMultiFormatReader();
+        this.reader = new ZXing.BrowserMultiFormatReader(new Map([[ZXing.DecodeHintType.POSSIBLE_FORMATS,
+          ["EAN_13", "EAN_8", "UPC_A", "UPC_E", "CODE_128", "CODE_39"].map(f => ZXing.BarcodeFormat[f])]]));
         await this.reader.decodeFromConstraints(want, video, r => { if (r) found(r.getText()); });
       }
     } catch (e) {

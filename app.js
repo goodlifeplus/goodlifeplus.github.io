@@ -7,12 +7,12 @@ const iso = d => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOStri
 const shift = (day, n) => { const d = new Date(day + "T12:00:00"); d.setDate(d.getDate() + n); return iso(d); };
 const short = day => `${day.slice(8, 10)}.${day.slice(5, 7)}`;
 const WEEKDAYS = ["ראשון", "שני", "שלישי", "רביעי", "חמישי", "שישי", "שבת"];
-const TITLES = { today: "מכירות", items: "מוצרים", suppliers: "ספקים", unsold: "מוצרים שלא נמכרו", stock: "מלאי" };
+const TITLES = { today: "מכירות", items: "מוצרים", suppliers: "ספקים", unsold: "מוצרים שלא נמכרו", stock: "מלאי", workers: "עובדות" };
 let access = "", expires = 0, refreshing = null, tab = "today", turn = 0;
 
 // ---- sign in ----
 function keep(session) { access = session.access_token; expires = Date.now() + (session.expires_in - 60) * 1000; memory.set("refresh", session.refresh_token); }
-function signedOut(text) { access = ""; memory.set("refresh", ""); $("app").hidden = $("nav").hidden = true; $("login").hidden = false; $("view").textContent = ""; message(text || ""); }
+function signedOut(text) { turn++; scanner.stop(); access = ""; expires = 0; memory.set("refresh", ""); $("logout").hidden = true; $("login").reset(); $("title").textContent = "כניסה"; $("app").hidden = $("nav").hidden = true; $("login").hidden = false; $("view").textContent = ""; message(text || ""); }
 async function token() {
   if (access && Date.now() < expires) return access;
   refreshing ??= request("/auth/v1/token?grant_type=refresh_token", { refresh_token: memory.get("refresh") }).then(keep).finally(() => { refreshing = null; });
@@ -88,12 +88,29 @@ const screens = {
   },
   async stock() {
     let rows = await rpc("stock_now");
-    if (!rows.length) return [note("עוד לא נספרו מוצרים. אפשר לפתוח קישור לספירה ולשלוח לעובדות.")];
+    if (!rows.length) return [note("עוד לא נספרו מוצרים. במסך העובדות מוסיפים עובדת ושולחים לה את הקישור.")];
     const counted = rows.length; rows = bySupplier(rows);
     if ($("low").value !== "") rows = rows.filter(r => r.stock <= Number($("low").value));
     const value = rows.reduce((s, r) => s + Math.max(r.stock, 0) * (r.cost || 0), 0), out = [tiles([["מוצרים ברשימה", `${plain.format(rows.length)} מתוך ${plain.format(counted)}`], ["שווי לפי עלות", money(value)]])];
     if (rows.some(r => r.stock < 0)) out.push(note("יש מוצרים עם מלאי במינוס. כדאי לספור אותם שוב."));
     if (rows.length) out.push(list(rows, r => entry(r.name, `${r.barcode} · ${r.supplier}`, [["במלאי", plain.format(r.stock)], ["שווי", r.cost > 0 ? money(Math.max(r.stock, 0) * r.cost) : "אין עלות"], ["נספר", plain.format(r.counted)], ["הגיע", plain.format(r.received)], ["נמכר", plain.format(r.sold)], ["ספירה", `${short(r.counted_at)} ${r.who}`]])));
+    return out;
+  },
+  async workers() {
+    const [workers, log] = await Promise.all([rpc("workers"), rpc("count_log")]);
+    if (!workers.length) return [note("עוד אין עובדות. מוסיפים למעלה שם משתמש וסיסמה, ושולחים לעובדת את הקישור.")];
+    const act = (text, second, run) => el("button", { type: "button", className: second ? "second" : "", textContent: text, onclick: async e => { e.target.disabled = true; try { await run(); } catch (err) { if (!err.quiet) message(err.message); } e.target.disabled = false; } });
+    const lock = (id, active) => async () => { await rpc("worker_active", { p_id: id, p_active: active }); message(active ? "הכניסה נפתחה." : "הכניסה ננעלה.", true); draw(true); };
+    const box = card(el("h2", { textContent: "כניסה לספירה" }), el("div", { className: "row" }, act("לנעול את כולן", false, lock(null, false)), act("לפתוח לכולן", true, lock(null, true))));
+    for (const w of workers) {
+      const form = el("form", { className: "row", hidden: true, style: "margin-top:8px" }, el("input", { minLength: 6, maxLength: 72, required: true, autocomplete: "off", dir: "ltr", ariaLabel: "סיסמה חדשה", placeholder: "סיסמה חדשה" }), el("button", { textContent: "שמירה" }));
+      form.onsubmit = async e => { e.preventDefault(); try { const r = await rpc("worker_password", { p_id: w.id, p_password: form.firstChild.value }); if (r.error) return message("הסיסמה צריכה להיות באורך 6 תווים לפחות."); message(`הסיסמה של ${w.username} הוחלפה.`, true); draw(true); } catch (err) { if (!err.quiet) message(err.message); } };
+      box.append(el("div", { className: "item" }, el("div", { className: "name", textContent: w.username }),
+        facts([["מצב", w.active ? "פתוחה" : "נעולה"], ["ספירות", plain.format(w.counts)], ...(w.last_at ? [["אחרונה", `${short(w.last_at)} ${w.last_at.slice(11, 16)}`]] : [])]),
+        el("div", { className: "row", style: "margin-top:8px" }, act(w.active ? "לנעול" : "לפתוח", !w.active, lock(w.id, !w.active)), act("סיסמה חדשה", true, () => { form.hidden = !form.hidden; })), form));
+    }
+    const out = [box];
+    if (log.length) out.push(el("h2", { textContent: "מי ספרה מה" }), list(log, r => entry(r.name, `${r.who} · ${short(r.at)} ${r.at.slice(11, 16)} · ${r.barcode}`, [[r.kind === "extra" ? "הוסיפה" : "ספרה", plain.format(r.qty)]])));
     return out;
   },
 };
@@ -111,7 +128,7 @@ async function draw(keepMessage) {
   scanner.stop(); if (!keepMessage) message("");
   $("title").textContent = TITLES[tab];
   for (const b of $("nav").children) b.dataset.tab === tab ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current");
-  $("range").hidden = tab === "stock"; $("toBox").hidden = tab === "today"; $("stockTools").hidden = tab !== "stock";
+  $("range").hidden = tab === "stock" || tab === "workers"; $("workerTools").hidden = tab !== "workers"; $("toBox").hidden = tab === "today"; $("stockTools").hidden = tab !== "stock";
   $("range").querySelectorAll("[data-days]").forEach(b => { b.hidden = tab === "today" && b.dataset.days !== "1"; });
   $("filters").hidden = !["unsold", "stock"].includes(tab); $("lowBox").hidden = tab !== "stock";
   $("view").replaceChildren(el("p", { className: "muted", textContent: "טוען..." }));
@@ -124,7 +141,7 @@ async function draw(keepMessage) {
   } catch (e) { if (mine === turn && !e.quiet) { $("view").textContent = ""; message(e.message || "הייתה תקלה."); } }
 }
 
-function start() { const today = iso(new Date()); $("from").value = $("to").value = today; $("login").hidden = true; $("app").hidden = $("nav").hidden = false; draw(); }
+function start() { const today = iso(new Date()); $("from").value = $("to").value = today; $("login").hidden = true; $("app").hidden = $("nav").hidden = $("logout").hidden = false; draw(); }
 
 // ---- actions ----
 $("login").onsubmit = async e => {
@@ -149,12 +166,16 @@ $("receive").onsubmit = async e => {
   } catch (err) { if (!err.quiet) message(err.status ? err.message : "אין חיבור, ולא בטוח שנשמר. כדאי לבדוק ברשימה לפני שמנסים שוב."); }
   if (button) button.disabled = false;
 };
-async function link(action) {
-  try { const code = await rpc("count_link", { p_action: action }); $("link").textContent = code ? new URL("count.html#" + code, location.href).href : "הספירה סגורה."; $("copy").hidden = $("closeLink").hidden = !code; }
-  catch (e) { if (!e.quiet) message(e.message); }
-}
-$("links").ontoggle = () => { if ($("links").open) link("get"); };
-$("newLink").onclick = () => link("new"); $("closeLink").onclick = () => link("close");
+$("link").textContent = new URL("count.html", location.href).href;
+$("addWorker").onsubmit = async e => {
+  e.preventDefault();
+  try {
+    const r = await rpc("worker_add", { p_username: $("workerName").value, p_password: $("workerPass").value });
+    const errors = { taken: "כבר יש עובדת עם שם המשתמש הזה.", bad_password: "הסיסמה צריכה להיות באורך 6 תווים לפחות.", bad_name: "שם המשתמש צריך להיות באורך 2 תווים לפחות." };
+    if (r.error) return message(errors[r.error]);
+    $("addWorker").reset(); message(`נוספה: ${r.username}`, true); draw(true);
+  } catch (err) { if (!err.quiet) message(err.message); }
+};
 $("copy").onclick = async () => { try { await navigator.clipboard.writeText($("link").textContent); message("הקישור הועתק.", true); } catch { message("לא הועתק. אפשר ללחוץ לחיצה ארוכה על הקישור."); } };
 
 if (memory.get("refresh")) token().then(start, e => { if (!e.quiet) { signedOutKeep(e.message); } }); else signedOut();

@@ -1,11 +1,10 @@
 "use strict";
-const code = location.hash.slice(1) || memory.get("countCode");
-if (code) memory.set("countCode", code);
-let who = memory.get("countWho"), item = null, done = 0, busy = false;
+let token = memory.get("countToken"), who = memory.get("countWho"), item = null, done = 0, busy = false;
 
 const show = id => { for (const s of ["who", "find", "item"]) $(s).hidden = s !== id; };
-const rpc = (name, args) => request("/rest/v1/rpc/" + name, { p_code: code, ...args });
-const explain = e => message(e.status === 401 || e.status === 403 ? "הקישור כבר לא פעיל. צריך לבקש קישור חדש." : e.message);
+const rpc = (name, args) => request("/rest/v1/rpc/" + name, { p_token: token, ...args });
+function leave(text) { scanner.stop(); token = who = ""; memory.set("countToken", ""); memory.set("countWho", ""); item = null; done = 0; $("done").textContent = 0; $("whoForm").reset(); show("who"); message(text || ""); }
+const explain = e => e.status === 401 || e.status === 403 ? leave("הכניסה נסגרה. אפשר לנסות להיכנס שוב, או לפנות למנהל החנות.") : message(e.message);
 
 function home() { item = null; $("me").textContent = who; $("text").value = ""; $("results").textContent = ""; show("find"); }
 
@@ -32,7 +31,7 @@ async function save(mode) {
   if (busy || !$("qtyForm").reportValidity()) return;
   busy = true;
   try {
-    const data = await rpc("count_save", { p_barcode: item.barcode, p_qty: Number($("qty").value), p_mode: mode, p_who: who, p_seen: item.seen });
+    const data = await rpc("count_save", { p_barcode: item.barcode, p_qty: Number($("qty").value), p_mode: mode, p_seen: item.seen });
     if (data.error === "changed") { fill(data); message("המוצר נספר עכשיו גם בטלפון אחר. לבחור: להחליף או להוסיף."); }
     else if (data.error) message("לא נשמר. כדאי לבדוק את הכמות ולנסות שוב.");
     else { $("done").textContent = ++done; message(`נשמר: ${data.name}, ${Number(data.counted)}`, true); home(); }
@@ -45,7 +44,16 @@ $("stop").onclick = () => scanner.stop();
 $("back").onclick = () => { message(""); home(); };
 $("add").onclick = () => save("add");
 $("qtyForm").onsubmit = e => { e.preventDefault(); save("replace"); };
-$("whoForm").onsubmit = e => { e.preventDefault(); who = $("whoName").value.trim(); if (who) { memory.set("countWho", who); home(); } };
+$("whoForm").onsubmit = async e => {
+  e.preventDefault(); message("");
+  try {
+    const r = await request("/rest/v1/rpc/worker_login", { p_username: $("whoName").value, p_password: $("password").value });
+    const errors = { bad_login: "שם המשתמש או הסיסמה לא נכונים.", locked: "הכניסה שלך נעולה כרגע.", wait: "היו יותר מדי ניסיונות. אפשר לנסות שוב בעוד 5 דקות." };
+    if (r.error) return message(errors[r.error]);
+    token = r.token; who = r.username; memory.set("countToken", token); memory.set("countWho", who); $("password").value = ""; home();
+  } catch (err) { message(err.message); }
+};
+$("logout").onclick = async () => { const old = token; leave(); try { await request("/rest/v1/rpc/worker_logout", { p_token: old }); } catch { /* signed out here anyway */ } };
 $("typeForm").onsubmit = async e => {
   e.preventDefault(); scanner.stop(); message("");
   const text = $("text").value.trim();
@@ -57,4 +65,4 @@ $("typeForm").onsubmit = async e => {
     if (!items.length) message("לא נמצא מוצר בשם הזה.");
   } catch (err) { explain(err); }
 };
-if (!code) message("הקישור לא מלא. צריך לפתוח את הקישור המלא שנשלח."); else if (who) home(); else show("who");
+if (token) home(); else show("who");
