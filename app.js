@@ -7,7 +7,7 @@ const iso = d => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOStri
 const shift = (day, n) => { const d = new Date(day + "T12:00:00"); d.setDate(d.getDate() + n); return iso(d); };
 const short = day => `${day.slice(8, 10)}.${day.slice(5, 7)}`;
 const WEEKDAYS = ["ראשון", "שני", "שלישי", "רביעי", "חמישי", "שישי", "שבת"];
-const TITLES = { today: "מכירות", items: "מוצרים", order: "הזמנות", unsold: "מוצרים תקועים", stock: "מלאי", workers: "עובדות", log: "ספירות ומשלוחים", more: "עוד" };
+const TITLES = { today: "מכירות", items: "מוצרים", order: "הזמנות", unsold: "מוצרים תקועים", stock: "מלאי", workers: "עובדות", count: "ספירת מלאי", log: "ספירות ומשלוחים", more: "עוד" };
 const HISTORY = "2026-11-23", VAT = 1.18;  // first day of saved sales; prices include VAT, costs do not
 let grouped = false, orderFrom = null; const orderQty = new Map();  // typed order quantities by barcode
 let access = "", expires = 0, refreshing = null, tab = "today", turn = 0;
@@ -40,7 +40,7 @@ function groupBySupplier(rows) { const m = new Map(); for (const r of rows) { co
 function alerts(h) {
   const box = (key, kind, title, sub, ...body) => { const d = el("details", { className: "card alert " + kind }, el("summary", {}, el("b", { textContent: title }), el("span", { textContent: sub })), ...body); d.dataset.key = key; return d; }, out = [];
   const jump = (text, to) => el("button", { type: "button", className: "wide second", textContent: text, onclick: () => go(to) });
-  if (h.counted < h.items) out.push(box("count", "info", h.counted ? "הספירה עוד לא הושלמה" : "עוד לא נספר מלאי", `${plain.format(h.counted)} מתוך ${plain.format(h.items)} מוצרים נספרו`, el("p", { textContent: "בלי ספירה אין לי איך לדעת מה עומד להיגמר ומה להזמין. הכי משתלם להתחיל מהמוצרים שנמכרים הרבה." }), jump("לספירה", "stock")));
+  if (h.counted < h.items) out.push(box("count", "info", h.counted ? "הספירה עוד לא הושלמה" : "עוד לא נספר מלאי", `${plain.format(h.counted)} מתוך ${plain.format(h.items)} מוצרים נספרו`, el("p", { textContent: "בלי ספירה אין לי איך לדעת מה עומד להיגמר ומה להזמין. הכי משתלם להתחיל מהמוצרים שנמכרים הרבה." }), jump("לספירה", "count")));
   if (h.low_count) out.push(box("low", "bad", "עומדים להיגמר", count(h.low_count), ...h.low.map(r => entry(r.name, r.supplier, [["במלאי", plain.format(r.stock)], ["מספיק ל:", daysLeft(r)]])), jump("לרשימת ההזמנות", "order")));
   if (h.loss.length) out.push(box("loss", "bad", "נמכרו בהפסד ב-7 ימים", `${count(h.loss.length)}, ${money(-h.loss.reduce((s, r) => s + r.profit, 0))}`, el("p", { textContent: "המחיר בלי מע״מ היה נמוך מהעלות בקטלוג. כדאי לבדוק מחיר, הנחה או עלות שגויה." }), ...h.loss.slice(0, 30).map(r => entry(r.name, r.barcode, [["הפסד", money(-r.profit)], ["כמות", plain.format(r.qty)]]))));
   if (h.general > 0) out.push(box("general", "warnbox", "מכירות בלי ברקוד ב-30 יום", `${money(h.general)}, ${percent(h.general / h.month_total * 100)} מהמכירות`, el("p", { textContent: "אלה מכירות שהוקלדו בקופה כ\"מחלקה כללית\". אין לי איך לדעת איזה מוצר נמכר, אז הן לא יורדות מהמלאי ולא נכללות ברווח." })));
@@ -180,6 +180,33 @@ const screens = {
     return out;
   },
   more: async () => [],
+  async count() {
+    const c = await rpc("count_review"), again = new Set(c.recount), bar = (n, of) => el("progress", { max: Math.max(of, 1), value: n });
+    const act = (text, second, run) => el("button", { type: "button", className: "wide" + (second ? " second" : ""), textContent: text, onclick: async e => { e.target.disabled = true; try { await run(); } catch (err) { if (!err.quiet) message(err.message); } e.target.disabled = false; } });
+    const when = t => `${short(t)} ${t.slice(11, 16)}`;
+    const top = card(el("h2", { textContent: c.open ? c.counted ? "ספירה פתוחה" : "אפשר להתחיל לספור" : "הספירה הסתיימה" }), el("div", { className: "name", textContent: `${plain.format(c.counted)} מתוך ${plain.format(c.total)} מוצרים` }), bar(c.counted, c.total),
+      el("p", { className: "muted", textContent: `מהמוצרים שנמכרו ב-30 יום: ${plain.format(c.sold_counted)} מתוך ${plain.format(c.sold_total)}` }));
+    if (c.started_at || c.ended_at) top.append(el("p", { className: "muted", textContent: [c.started_at && `התחילה: ${when(c.started_at)}`, c.ended_at && `הסתיימה: ${when(c.ended_at)}`].filter(Boolean).join(" · ") }));
+    if (c.open && c.counted) top.append(act("לסיים את הספירה ולנעול את העובדות", false, async () => { if (!confirm("לסיים את הספירה?\nכל העובדות יינעלו. מה שנספר נשמר, ומוצרים שלא נספרו לא משתנים.")) return; await rpc("count_close"); message("הספירה הסתיימה, והעובדות נעולות.", true); draw(true); }));
+    if (!c.open || c.counted) top.append(act("להתחיל ספירה חדשה", true, async () => { if (!confirm("להתחיל ספירה חדשה?\nהמלאי נשאר כמו שהוא, וכל מוצר יתעדכן כשסופרים אותו שוב.")) return; await rpc("count_restart"); message("אפשר להתחיל. אם העובדות נעולות, פותחים להן במסך \"עובדות\".", true); draw(true); }));
+    const out = [top, el("div", { className: "row", style: "margin-bottom:12px" }, el("button", { type: "button", className: "second", textContent: "עובדות", onclick: () => go("workers") }), el("button", { type: "button", className: "second", textContent: "מחיקת ספירה", onclick: () => go("log") }))];
+    const ask = r => el("button", { type: "button", className: "second small", textContent: again.has(r.barcode) ? "מחכה לספירה חוזרת. ביטול" : "לבקש ספירה חוזרת", async onclick(e) { e.target.disabled = true; const on = !again.has(r.barcode); try { await rpc("recount_ask", { p_barcode: r.barcode, p_on: on }); message(on ? `${r.name} מופיע עכשיו אצל העובדות ברשימה "לספור שוב".` : "הבקשה בוטלה.", true); draw(true); } catch (err) { e.target.disabled = false; if (!err.quiet) message(err.message); } } });
+    const fold = (title, sub, open, body) => { const d = el("details", { className: "card alert", open }, el("summary", {}, el("b", { textContent: title }), el("span", { textContent: sub })), body); d.dataset.key = title; body.classList.remove("card"); return d; };
+    const signed = v => (v > 0 ? "+" : "") + plain.format(v), worth = r => (r.counted - r.expected) * (r.cost || 0);
+    const compared = c.rows.filter(r => r.expected !== null), diff = compared.filter(r => r.counted !== r.expected).sort((a, b) => Math.abs(worth(b)) - Math.abs(worth(a)));
+    if (compared.length) {
+      const less = diff.reduce((s, r) => s + Math.min(worth(r), 0), 0), more = diff.reduce((s, r) => s + Math.max(worth(r), 0), 0);
+      out.push(tiles([["חסר, לפי עלות", money(-less)], ["עודף, לפי עלות", money(more)]]));
+      out.push(diff.length ? fold("הפרשים מול המלאי הצפוי", `${count(diff.length)}, מהגדול לקטן`, true, list(diff, r => { const e = entry(r.name, `${r.supplier} · ${r.who}`, [["הפרש", signed(r.counted - r.expected)], ["נספר", plain.format(r.counted)], ["צפוי", plain.format(r.expected)], ["שווי", r.cost > 0 ? money(worth(r)) : "אין עלות"]]); e.append(ask(r)); return e; })) : note("אין הפרשים. כל מה שנספר מתאים למלאי הצפוי."));
+    }
+    const fresh = c.rows.filter(r => r.expected === null).sort((a, b) => b.counted * (b.cost || 0) - a.counted * (a.cost || 0));
+    if (fresh.length) out.push(fold("נספרו בפעם הראשונה", `${count(fresh.length)}. אין למה להשוות, אז כדאי לבדוק שאין טעות בגדולים`, !compared.length, list(fresh, r => { const e = entry(r.name, `${r.supplier} · ${r.who}`, [["נספר", plain.format(r.counted)], ["שווי", r.cost > 0 ? money(r.counted * r.cost) : "אין עלות"]]); e.append(ask(r)); return e; })));
+    const waiting = c.rows.length ? c.recount.length - c.rows.filter(r => again.has(r.barcode)).length : c.recount.length;
+    if (waiting) out.push(note(waiting === 1 ? "מוצר אחד מחכה לספירה חוזרת." : `${plain.format(waiting)} מוצרים מחכים לספירה חוזרת.`));
+    if (c.missing.length) out.push(fold("נמכרים ועוד לא נספרו", c.missing.length === 200 ? "200 הראשונים. כדאי להתחיל מהם" : `${count(c.missing.length)}. כדאי להתחיל מהם`, !c.counted, list(c.missing, r => entry(r.name, `${r.barcode} · ${r.supplier}`, [["נמכר ב-30 יום", plain.format(r.sold)]]))));
+    out.push(fold("התקדמות לפי ספק", `${plain.format(c.suppliers.length)} ספקים`, false, list(c.suppliers.sort((a, b) => b.total - a.total), s => el("div", { className: "item" }, el("div", { className: "top" }, el("div", { className: "name", textContent: s.name || "ללא ספק" }), el("b", { textContent: `${plain.format(s.counted)} / ${plain.format(s.total)}` })), bar(s.counted, s.total)))));
+    return out;
+  },
   async workers() {
     const workers = await rpc("workers");
     if (!workers.length) return [note("עוד אין עובדות. מוסיפים למעלה שם משתמש וסיסמה, ושולחים לעובדת את הקישור.")];
@@ -225,8 +252,8 @@ async function draw(keepMessage, silent) {
   const mine = ++turn;
   if (!silent) { scanner.stop(); if (!keepMessage) message(""); }
   $("title").textContent = TITLES[tab];
-  for (const b of $("nav").children) b.dataset.tab === (["unsold", "workers", "log"].includes(tab) ? "more" : tab) ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current");
-  $("range").hidden = ["stock", "workers", "log", "more", "order", "unsold"].includes(tab) || (tab === "items" && Boolean(searchWords())); $("moreTools").hidden = tab !== "more"; $("range").classList.toggle("one", tab === "today"); $("workerTools").hidden = tab !== "workers"; $("toBox").hidden = tab === "today"; $("fromText").textContent = tab === "today" ? `יום ${weekday($("from").value)}` : "מתאריך"; $("stockTools").hidden = tab !== "stock";
+  for (const b of $("nav").children) b.dataset.tab === (["unsold", "workers", "log", "count"].includes(tab) ? "more" : tab) ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current");
+  $("range").hidden = ["stock", "workers", "log", "more", "order", "unsold", "count"].includes(tab) || (tab === "items" && Boolean(searchWords())); $("moreTools").hidden = tab !== "more"; $("range").classList.toggle("one", tab === "today"); $("workerTools").hidden = tab !== "workers"; $("toBox").hidden = tab === "today"; $("fromText").textContent = tab === "today" ? `יום ${weekday($("from").value)}` : "מתאריך"; $("stockTools").hidden = tab !== "stock";
   $("range").querySelectorAll("[data-days]").forEach(b => { b.hidden = tab === "today" && b.dataset.days !== "1"; });
   $("prev").hidden = $("next").hidden = tab !== "today"; $("next").disabled = $("from").value >= iso(new Date());
   $("itemTools").hidden = tab !== "items"; $("sortBox").hidden = tab !== "items" || grouped || Boolean(searchWords()); $("groups").hidden = Boolean(searchWords());
@@ -263,7 +290,7 @@ async function signOut(text) {
 $("logout").onclick = () => signOut();
 const expired = autoSignOut(() => session.get("refresh"), signOut, 5);
 function go(t) { if (tab === "today" && t !== "today" && $("from").value === $("to").value) { $("to").value = iso(new Date()); $("from").value = shift($("to").value, -29); } if (t === "today" && tab !== "today") $("from").value = $("to").value = iso(new Date()); tab = t; orderFrom = null; scrollTo(0, 0); draw(); }
-$("nav").onclick = $("moreTools").onclick = $("openLog").onclick = e => { const t = e.target.closest("[data-tab]")?.dataset.tab; if (t) go(t); };
+$("nav").onclick = $("moreTools").onclick = $("openLog").onclick = $("openCount").onclick = e => { const t = e.target.closest("[data-tab]")?.dataset.tab; if (t) go(t); };
 $("prev").onclick = $("next").onclick = e => { $("from").value = $("to").value = shift($("from").value, e.currentTarget.id === "prev" ? -1 : 1); draw(); };
 let typing = 0;
 $("search").oninput = () => { clearTimeout(typing); typing = setTimeout(() => { if (tab === "items" && session.get("refresh")) draw(); }, 350); };
@@ -323,7 +350,6 @@ $("receive").onsubmit = async e => {
   } catch (err) { if (!err.quiet) message(err.status ? err.message : "אין חיבור, ולא בטוח שנשמר. כדאי לבדוק ברשימה לפני שמנסים שוב."); }
   if (button) button.disabled = false;
 };
-$("restart").onclick = async () => { if (!confirm("להתחיל ספירה חדשה?\nהמלאי נשאר כמו שהוא, וכל מוצר יתעדכן כשסופרים אותו שוב.")) return; try { await rpc("count_restart"); message("אפשר להתחיל לספור. הספירה הבאה של כל מוצר תתחיל מאפס.", true); } catch (err) { if (!err.quiet) message(err.message); } };
 $("link").textContent = new URL("count.html", location.href).href;
 $("addWorker").onsubmit = async e => {
   e.preventDefault();
