@@ -7,9 +7,10 @@ const iso = d => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOStri
 const shift = (day, n) => { const d = new Date(day + "T12:00:00"); d.setDate(d.getDate() + n); return iso(d); };
 const short = day => `${day.slice(8, 10)}.${day.slice(5, 7)}`;
 const WEEKDAYS = ["ראשון", "שני", "שלישי", "רביעי", "חמישי", "שישי", "שבת"];
-const TITLES = { today: "מכירות", items: "מוצרים", order: "הזמנות", unsold: "מוצרים תקועים", costs: "עלויות לבדיקה", stock: "מלאי", workers: "עובדות", count: "ספירת מלאי", log: "ספירות ומשלוחים", more: "עוד" };
+const TITLES = { today: "מכירות", receipts: "קבלות", items: "מוצרים", order: "הזמנות", unsold: "מוצרים תקועים", costs: "עלויות לבדיקה", stock: "מלאי", workers: "עובדות", count: "ספירת מלאי", log: "ספירות ומשלוחים", more: "עוד" };
 const HISTORY = "2026-11-23", VAT = 1.18, MARKUP = 1.3;  // first day of saved sales; prices include VAT, costs do not; the cost of the general department is estimated as price before VAT / MARKUP
 let grouped = false, orderFrom = null; const orderQty = new Map();  // typed order quantities by barcode
+const daily = t => t === "today" || t === "receipts";  // screens that show one day
 let access = "", expires = 0, refreshing = null, tab = "today", turn = 0;
 
 // ---- sign in ----
@@ -69,14 +70,17 @@ async function search(words) {
   return [el("p", { className: "muted", textContent: items.length === 60 ? "60 התוצאות הראשונות. אפשר לדייק את החיפוש." : items.length === 1 ? "תוצאה אחת" : `${plain.format(items.length)} תוצאות` }), list(items, i => { const p = by.get(i.barcode), net = i.sale_price / VAT;
     return withMin(entry(i.name, [i.barcode, names.get(i.supplier_id)].filter(Boolean).join(" · "), [["מחיר", i.sale_price > 0 ? money(i.sale_price) : "לא רשום"], ["עלות", i.cost > 0 ? money(i.cost) : "לא רשומה"], ...(i.sale_price > 0 && i.cost > 0 ? [["רווח ליחידה", `${money(net - i.cost)} (${percent((net - i.cost) / net * 100)})`]] : []), ["במלאי", p && p.stock !== null ? plain.format(p.stock) : "לא נספר"], ["נמכר ב-30 יום", plain.format(p ? p.sold : 0)]]), { barcode: i.barcode, name: i.name, min: p ? p.min : null }); })];
 }
-const tiles = pairs => el("div", { className: "tiles" }, ...pairs.map(([k, v]) => el("div", { className: "tile" }, el("span", { textContent: k }), el("strong", { textContent: v }))));
+let hidden = memory.get("hidden") === "on";  // sales, costs and profit are hidden on every screen; kept on this phone
+const SECRET = new Set(["", "מכירות", "עלות", "עלות לפני מע״מ", "רווח", "רווח גולמי", "רווח ליחידה", "רווח משוער", "אחוז רווח", "מזה רווח משוער", "מזה משוער", "הפסד", "הפסד ב-30 יום", "רווח ב-30 יום", "מכירות ב-30 יום", "שווי", "כסף תקוע", "חסר, לפי עלות", "עודף, לפי עלות"]);
+const visible = pairs => hidden ? pairs.filter(([k]) => !SECRET.has(k)) : pairs;
+const tiles = pairs => !visible(pairs).length ? "" : el("div", { className: "tiles" }, ...visible(pairs).map(([k, v]) => el("div", { className: "tile" }, el("span", { textContent: k }), el("strong", { textContent: v }))));
 const card = (...c) => el("section", { className: "card" }, ...c);
 const note = text => el("p", { className: "warn", textContent: text });
-const facts = pairs => el("div", { className: "facts" }, ...pairs.map(([k, v]) => el("span", {}, k + " ", el("b", { textContent: v }))));
+const facts = pairs => el("div", { className: "facts" }, ...visible(pairs).map(([k, v]) => el("span", {}, k + " ", el("b", { textContent: v }))));
 /** One row of a list. The first pair is the main number, shown large at the end of the row. */
-const entry = (name, sub, [[label, value], ...rest]) => el("div", { className: "item" }, el("div", { className: "top" },
-  el("div", {}, el("div", { className: "name", textContent: name }), sub ? el("div", { className: "muted", textContent: sub }) : ""), el("div", { className: "key" }, el("b", { textContent: value }), el("span", { textContent: label }))), rest.length ? facts(rest) : "");
-const hero = (label, value) => el("div", { className: "hero" }, el("span", { textContent: label }), el("strong", { textContent: value }));
+const entry = (name, sub, pairs) => { const [main, ...rest] = visible(pairs); return el("div", { className: "item" }, el("div", { className: "top" },
+  el("div", {}, el("div", { className: "name", textContent: name }), sub ? el("div", { className: "muted", textContent: sub }) : ""), main ? el("div", { className: "key" }, el("b", { textContent: main[1] }), el("span", { textContent: main[0] })) : ""), rest.length ? facts(rest) : ""); };
+const hero = (label, value) => hidden ? "" : el("div", { className: "hero" }, el("span", { textContent: label }), el("strong", { textContent: value }));
 
 function list(rows, draw) {
   const box = card(); let shown = 0;
@@ -95,10 +99,12 @@ function chart(title, points) { // points: [axis label, full label, deals, total
 
 let general = memory.get("general") !== "off";  // whether the estimated profit of the general department is part of the profit; kept on this phone
 const isGeneral = r => (r.name || "").startsWith("מחלקה כללית"), guessed = r => general && r.cost === null && isGeneral(r), leftOut = r => !general && r.cost === null && isGeneral(r);
-function generalSwitch() {
-  const box = el("input", { type: "checkbox", checked: general, onchange() { general = box.checked; memory.set("general", general ? "" : "off"); draw(true).then(() => $("view").querySelector(".switch input")?.focus({ preventScroll: true })); } }); box.setAttribute("role", "switch");
-  return el("label", { className: "card switch" }, el("span", {}, el("b", { textContent: "לכלול מחלקה כללית" }), el("span", { textContent: general ? "ברווח יש גם 30% משוער על המכירות האלה" : "הרווח בלי המכירות האלה. סך המכירות לא משתנה" })), box);
+function toggle(name, sub, on, save) {
+  const box = el("input", { type: "checkbox", checked: on, onchange() { save(box.checked); draw(true).then(() => [...$("view").querySelectorAll(".switch input")].find(i => i.dataset.name === name)?.focus({ preventScroll: true })); } }); box.setAttribute("role", "switch"); box.dataset.name = name;
+  return el("label", { className: "card switch" }, el("span", {}, el("b", { textContent: name }), el("span", { textContent: sub })), box);
 }
+const generalSwitch = () => hidden ? "" : toggle("לכלול מחלקה כללית", general ? "ברווח יש גם 30% משוער על המכירות האלה" : "הרווח בלי המכירות האלה. סך המכירות לא משתנה", general, on => { general = on; memory.set("general", on ? "" : "off"); });
+const hiddenSwitch = () => toggle("להציג רווח ומכירות", hidden ? "הכל מוסתר. רואים רק קבלות" : "כיבוי מסתיר אותם מכל המסכים", !hidden, on => { hidden = !on; memory.set("hidden", on ? "" : "on"); });
 const estimate = r => r.net - r.net / MARKUP;
 /** Sales of items with no cost count as sales only, except the general department, whose profit is estimated. */
 function totals(rows) {
@@ -114,9 +120,27 @@ function totals(rows) {
 const margin = t => t.costedNet > 0 ? percent(t.profit / t.costedNet * 100) : "-";
 const MISSING = "יש מוצרים בלי עלות. הם נכללים במכירות אבל לא ברווח.", ESTIMATED = "רווח משוער: במכירות של \"מחלקה כללית\" אין עלות, אז הרווח מחושב כאילו הוספת 30% על העלות.";
 
+const PAID = { 0: "מזומן", 1: "צ׳ק", 2: "כרטיס אשראי" };  // as Aviv numbers them
+const paid = p => (PAID[p.kind] || "אחר") + (p.kind === 2 ? p.n > 1 ? `, ${plain.format(p.n)} תשלומים` : ", תשלום אחד" : "");
+/** One sale. Prices are what was paid, after any discount; the profit is shown only here, to the owner. */
+function receipt(d, items) {
+  const lines = d.sale_lines.sort((a, b) => a.line_no - b.line_no).map(l => { const i = items.get(l.barcode), net = l.amount - l.tax, cost = i?.cost > 0 ? i.cost * l.qty : null; return { ...l, name: i?.name || l.barcode, revenue: l.amount, net, cost, profit: cost === null ? null : net - cost }; });
+  const pair = (name, value, className = "") => el("div", { className: "pair " + className }, el("span", { textContent: name }), el("b", { textContent: value }));
+  const t = totals(lines), round = d.total - t.revenue, time = d.at.slice(11, 16), known = lines.some(r => r.cost !== null || guessed(r));
+  const box = el("details", { className: "card slip" }, el("summary", {}, el("div", { className: "grow" }, el("b", { textContent: time }), el("span", { textContent: `${d.pay ? [...new Set(d.pay.map(p => PAID[p.kind] || "אחר"))].join(" + ") + " · " : ""}${lines.length === 1 ? "שורה אחת" : `${plain.format(lines.length)} שורות`} · עסקה ${d.id_deal}` })), el("strong", { textContent: money(d.total) })),
+    el("div", { className: "paper" }, el("div", { className: "shop" }, el("b", { textContent: "החיים הטובים פלוס" }), el("span", { textContent: `יום ${weekday(d.at.slice(0, 10))} ${short(d.at)}.${d.at.slice(0, 4)} · ${time}` }), el("span", { textContent: `עסקה ${d.id_deal}` })),
+      ...lines.map(l => el("div", { className: "line" }, el("div", {}, el("div", { className: "name", textContent: l.name }), el("span", { textContent: `${l.qty < 0 ? "החזרה: " : ""}${plain.format(Math.abs(l.qty))} × ${money(l.qty ? l.amount / l.qty : 0)}` })), el("b", { textContent: money(l.amount) }))),
+      ...(Math.abs(round) >= 0.005 ? [pair("עיגול", money(round))] : []), pair("סה״כ", money(d.total), "sum"), pair("מזה מע״מ", money(lines.reduce((s, l) => s + l.tax, 0)), "soft"),
+      el("div", { className: "how" }, ...(d.pay ? d.pay.map(p => pair(paid(p), money(p.sum))) : [pair("איך שולם", d.is_live ? "יופיע אחרי סגירת Z" : "לא ידוע")])),
+      hidden ? "" : el("div", { className: "mine" }, pair("רווח גולמי, רק אצלך", known ? money(t.profit) : "אין עלות"), ...(t.estimated ? [pair("מזה רווח משוער", money(t.estimated))] : []), ...(t.missing && known ? [el("span", { textContent: "בלי מוצרים שאין להם עלות" })] : []), ...(lines.some(leftOut) ? [el("span", { textContent: "בלי מחלקה כללית" })] : []))));
+  box.dataset.key = `${d.paydesk}-${d.id_deal}`; return box;
+}
+
 // ---- screens: each returns the elements to show ----
 const screens = {
   async today() {
+    const slips = n => el("button", { type: "button", className: "menu", onclick: () => go("receipts") }, el("div", { className: "grow" }, el("div", { className: "name", textContent: "קבלות" }), el("div", { className: "muted", textContent: "כל עסקה ומה נקנה בה" })), n ? el("b", { className: "pill low", textContent: plain.format(n) }) : "");
+    if (hidden) return [hiddenSwitch(), slips()];
     const day = $("from").value, [h, times] = await Promise.all([rpc("home", { p_day: day }), rpc("sales_by_time", { p_from: shift(day, -30), p_to: day })]);
     for (const k of [h.now, h.before]) { if (!general) k.estimated = 0; k.all = k.profit + (k.estimated ?? 0); }
     const hours = new Map(), days = new Map(), { now, before } = h, avg = k => k.deals ? k.total / k.deals : 0, old = before.deals > 0;
@@ -127,7 +151,8 @@ const screens = {
     if (now.estimated) box.append(el("p", { textContent: `מזה רווח משוער: ${money(now.estimated)}` }));
     if (old && now.deals) box.append(el("p", { textContent: `בהשוואה ליום ${weekday(day)} שעבר${h.partial ? ", עד אותה שעה" : ""}` }));
     const tile = (name, value, mark) => el("div", { className: "tile" }, el("span", { textContent: name }), el("strong", { textContent: value }), mark);
-    out.push(box, generalSwitch(), el("div", { className: "tiles" }, tile("עסקאות", plain.format(now.deals), gain(now.deals, before.deals)), tile("ממוצע לעסקה", now.deals ? money(avg(now)) : "-", gain(avg(now), avg(before)))));
+    out.push(box, hiddenSwitch(), generalSwitch(), el("div", { className: "tiles" }, tile("עסקאות", plain.format(now.deals), gain(now.deals, before.deals)), tile("ממוצע לעסקה", now.deals ? money(avg(now)) : "-", gain(avg(now), avg(before)))));
+    if (now.deals) out.push(slips(now.deals));
     if (!now.deals) out.push(note("אין מכירות ליום הזה, או שהן עוד לא הגיעו מהקופה."));
     out.push(...alerts(h));
     if (now.deals) {
@@ -137,19 +162,28 @@ const screens = {
     if (days.size) out.push(chart(`31 הימים עד ${short(day)}`, Array.from({ length: 31 }, (_, i) => { const d = shift(day, i - 30), v = days.get(d) || [0, 0]; return [String(Number(d.slice(8))), `יום ${weekday(d)} ${short(d)}`, ...v]; })));
     return out;
   },
+  /** Every sale of the day as a receipt: tap one to see what was bought. */
+  async receipts() {
+    const day = $("from").value, deals = await read(`deals?select=paydesk,id_deal,at,total,is_live,pay,sale_lines(line_no,barcode,qty,amount,tax)&at=gte.${day}&at=lt.${shift(day, 1)}&order=at.desc,id_deal.desc`);
+    if (!deals.length) return [note("אין מכירות ליום הזה, או שהן עוד לא הגיעו מהקופה.")];
+    const codes = [...new Set(deals.flatMap(d => d.sale_lines.map(l => l.barcode)))], parts = [];
+    for (let n = 0; n < codes.length; n += 100) parts.push(read(`items?select=barcode,name,cost&barcode=in.(${encodeURIComponent(codes.slice(n, n + 100).map(b => `"${b.replace(/["\\]/g, "\\$&")}"`).join(","))})`));
+    const items = new Map((await Promise.all(parts)).flat().map(i => [i.barcode, i]));
+    return [el("p", { className: "muted", textContent: `${deals.length === 1 ? "עסקה אחת" : `${plain.format(deals.length)} עסקאות`}${hidden ? "" : `, ${money(deals.reduce((s, d) => s + d.total, 0))}`}. לחיצה על עסקה פותחת את הקבלה.` }), ...deals.map(d => receipt(d, items))];
+  },
   async items() {
     const words = searchWords();
     if (words) return search(words);
     const rows = await rpc("sales_by_item", { p_from: $("from").value, p_to: $("to").value });
     if (!rows.length) return [note("אין מכירות בתאריכים האלה.")];
     const t = totals(rows), out = [hero("מכירות כולל מע״מ", money(t.revenue)), tiles([["עלות", money(t.cost)], ["רווח גולמי", money(t.profit)], ["אחוז רווח", margin(t)], ...(t.estimated ? [["מזה רווח משוער", money(t.estimated)]] : [])]), generalSwitch()];
-    if (t.estimated) out.push(el("p", { className: "muted", textContent: ESTIMATED }));
-    if (t.missing) out.push(note(MISSING));
+    if (t.estimated && !hidden) out.push(el("p", { className: "muted", textContent: ESTIMATED }));
+    if (t.missing && !hidden) out.push(note(MISSING));
     if (grouped) {
       const groups = [...groupBySupplier(rows)].map(([name, list]) => ({ name, ...totals(list) })).sort((a, b) => b.revenue - a.revenue);
       out.push(list(groups, g => entry(g.name, "", [["מכירות", money(g.revenue)], ["עלות", money(g.cost)], ["רווח", money(g.profit)], ...(g.estimated ? [["מזה משוער", money(g.estimated)]] : []), ["", margin(g)]])));
     } else {
-      const value = { revenue: r => r.revenue, profit: r => r.profit ?? (guessed(r) ? estimate(r) : -Infinity), qty: r => r.qty }[$("sort").value];
+      const value = { revenue: r => r.revenue, profit: r => r.profit ?? (guessed(r) ? estimate(r) : -Infinity), qty: r => r.qty }[hidden ? "qty" : $("sort").value];
       rows.sort((a, b) => value(b) - value(a));
       out.push(list(rows, r => entry(r.name || r.barcode, `${r.barcode} · ${r.supplier}`, [["מכירות", money(r.revenue)], ["כמות", plain.format(r.qty)], ...(leftOut(r) ? [["רווח", "לא נכלל"]] : r.cost === null && !guessed(r) ? [["עלות", "לא רשומה"]] : [[guessed(r) ? "רווח משוער" : "רווח", money(r.profit ?? estimate(r))], ["", margin(totals([r]))]])])));
     }
@@ -171,7 +205,7 @@ const screens = {
     const send = el("button", { type: "button", className: "wide whatsapp", textContent: "שליחה בוואטסאפ", onclick() { open("https://wa.me/?text=" + encodeURIComponent(text()), "_blank", "noopener"); } });
     const copy = el("button", { type: "button", className: "wide second", textContent: "העתקת ההזמנה", async onclick() { try { await navigator.clipboard.writeText(text()); message("ההזמנה הועתקה.", true); } catch { message("לא הועתק."); } } });
     const text = () => `שלום, הזמנה מהחנות "החיים הטובים פלוס"\nתאריך: ${short(iso(new Date()))}.${iso(new Date()).slice(0, 4)}\n\n` + chosen().map(([r, n], i) => `${i + 1}. ${r.name}\nברקוד: ${r.barcode}\nכמות: ${n}`).join("\n\n") + "\n\nתודה!";
-    const update = () => { const c = chosen(); sum.textContent = `${count(c.length)} · ${money(c.reduce((s, [r, n]) => s + n * (r.cost || 0), 0))}`; send.disabled = copy.disabled = !c.length; };
+    const update = () => { const c = chosen(); sum.textContent = hidden ? count(c.length) : `${count(c.length)} · ${money(c.reduce((s, [r, n]) => s + n * (r.cost || 0), 0))}`; send.disabled = copy.disabled = !c.length; };
     const line = r => {
       const qty = el("input", { type: "number", inputMode: "numeric", min: 0, max: 100000, step: 1, value: wanted(r) || "", placeholder: "0", className: "order", ariaLabel: `כמות להזמנה: ${r.name}`, oninput() { orderQty.set(r.barcode, Math.max(0, Math.floor(Number(qty.value) || 0))); update(); } });
       const row = el("div", { className: "item" }, el("div", { className: "top" }, el("div", {}, el("div", { className: "name", textContent: r.name }), el("div", { className: "muted", textContent: r.barcode })), qty),
@@ -184,7 +218,7 @@ const screens = {
     const out = [el("button", { type: "button", className: "wide second back", textContent: "חזרה לכל הספקים", onclick() { orderFrom = null; draw(); } }), el("h2", { className: "section", textContent: orderFrom })];
     if (low.length) out.push(card(el("h2", { textContent: "כדאי להזמין" }), ...low.map(line)));
     if (unknown.length) out.push(card(el("h2", { textContent: "נמכרים, אבל עוד לא נספרו" }), el("p", { className: "muted", textContent: "אין לי מלאי שלהם, אז אין הצעה לכמות. אפשר לרשום לבד." }), ...unknown.map(line)));
-    out.push(card(el("div", { className: "muted", textContent: "סך ההזמנה, לפי עלות לפני מע״מ" }), sum, send, copy, el("p", { className: "muted", textContent: "העלות לא נשלחת לספק." })));
+    out.push(card(el("div", { className: "muted", textContent: "סך ההזמנה, לפי עלות לפני מע״מ", hidden }), sum, send, copy, el("p", { className: "muted", textContent: "העלות לא נשלחת לספק." })));
     update(); return out;
   },
   async unsold() {
@@ -212,6 +246,7 @@ const screens = {
   },
   more: async () => [],
   async costs() {
+    if (hidden) return [note("העלויות מוסתרות עכשיו. כדי לראות אותן, מדליקים את המתג במסך \"היום\".")];
     const today = iso(new Date()), page = n => read(`items?select=barcode,name,supplier_id,cost,sale_price&order=barcode&limit=1000&offset=${n * 1000}`);
     const [sales, suppliers] = await Promise.all([rpc("sales_by_item", { p_from: shift(today, -29), p_to: today }), read("suppliers?select=id,name")]), items = [];
     for (let n = 0, part; n < 50; n++) { part = await page(n); items.push(...part); if (part.length < 1000) break; }
@@ -313,11 +348,11 @@ async function draw(keepMessage, silent) {
   const mine = ++turn;
   if (!silent) { scanner.stop(); if (!keepMessage) message(""); }
   $("title").textContent = TITLES[tab];
-  for (const b of $("nav").children) b.dataset.tab === (["unsold", "workers", "log", "count", "costs"].includes(tab) ? "more" : tab) ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current");
-  $("range").hidden = ["stock", "workers", "log", "more", "order", "unsold", "count", "costs"].includes(tab) || (tab === "items" && Boolean(searchWords())); $("moreTools").hidden = tab !== "more"; $("range").classList.toggle("one", tab === "today"); $("workerTools").hidden = tab !== "workers"; $("toBox").hidden = tab === "today"; $("fromText").textContent = tab === "today" ? `יום ${weekday($("from").value)}` : "מתאריך"; $("stockTools").hidden = tab !== "stock";
-  $("range").querySelectorAll("[data-days]").forEach(b => { b.hidden = tab === "today" && b.dataset.days !== "1"; });
-  $("prev").hidden = $("next").hidden = tab !== "today"; $("next").disabled = $("from").value >= iso(new Date());
-  $("itemTools").hidden = tab !== "items"; $("sortBox").hidden = tab !== "items" || grouped || Boolean(searchWords()); $("groups").hidden = Boolean(searchWords());
+  for (const b of $("nav").children) b.dataset.tab === (["unsold", "workers", "log", "count", "costs"].includes(tab) ? "more" : tab === "receipts" ? "today" : tab) ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current");
+  $("range").hidden = ["stock", "workers", "log", "more", "order", "unsold", "count", "costs"].includes(tab) || (tab === "items" && Boolean(searchWords())); $("moreTools").hidden = tab !== "more"; $("range").classList.toggle("one", daily(tab)); $("workerTools").hidden = tab !== "workers"; $("toBox").hidden = daily(tab); $("fromText").textContent = daily(tab) ? `יום ${weekday($("from").value)}` : "מתאריך"; $("stockTools").hidden = tab !== "stock";
+  $("range").querySelectorAll("[data-days]").forEach(b => { b.hidden = daily(tab) && b.dataset.days !== "1"; });
+  $("prev").hidden = $("next").hidden = !daily(tab); $("next").disabled = $("from").value >= iso(new Date());
+  $("itemTools").hidden = tab !== "items"; $("sortBox").hidden = tab !== "items" || hidden || grouped || Boolean(searchWords()); $("groups").hidden = Boolean(searchWords());
   $("filters").hidden = !["unsold", "stock", "order"].includes(tab); $("supplierBox").hidden = tab === "order"; $("stateBox").hidden = tab !== "stock"; $("unsoldBox").hidden = tab !== "unsold"; $("targetBox").hidden = tab !== "order";
   if (!silent) $("view").replaceChildren(el("p", { className: "muted", textContent: "טוען..." }));
   try {
@@ -350,7 +385,7 @@ async function signOut(text) {
 }
 $("logout").onclick = () => signOut();
 const expired = autoSignOut(() => session.get("refresh"), signOut, 5);
-function go(t) { if (tab === "today" && t !== "today" && $("from").value === $("to").value) { $("to").value = iso(new Date()); $("from").value = shift($("to").value, -29); } if (t === "today" && tab !== "today") $("from").value = $("to").value = iso(new Date()); tab = t; orderFrom = null; scrollTo(0, 0); draw(); }
+function go(t) { if (daily(tab) && !daily(t) && $("from").value === $("to").value) { $("to").value = iso(new Date()); $("from").value = shift($("to").value, -29); } if (daily(t) && !daily(tab)) $("from").value = $("to").value = iso(new Date()); tab = t; orderFrom = null; scrollTo(0, 0); draw(); }
 $("nav").onclick = $("moreTools").onclick = $("openLog").onclick = $("openCount").onclick = e => { const t = e.target.closest("[data-tab]")?.dataset.tab; if (t) go(t); };
 $("prev").onclick = $("next").onclick = e => { $("from").value = $("to").value = shift($("from").value, e.currentTarget.id === "prev" ? -1 : 1); draw(); };
 let typing = 0;
@@ -358,7 +393,7 @@ $("search").oninput = () => { clearTimeout(typing); typing = setTimeout(() => { 
 $("sort").onchange = () => draw();
 $("groups").onclick = e => { if (!e.target.dataset.by) return; grouped = e.target.dataset.by === "supplier"; for (const b of $("groups").children) b.setAttribute("aria-pressed", b === e.target); draw(); };
 $("range").onsubmit = e => e.preventDefault();
-$("range").onchange = () => { if (!$("from").value || !$("to").value) return; if (tab === "today") $("to").value = $("from").value; if ($("from").value > $("to").value) return message("התאריך הראשון צריך להיות לפני השני."); draw(); };
+$("range").onchange = () => { if (!$("from").value || !$("to").value) return; if (daily(tab)) $("to").value = $("from").value; if ($("from").value > $("to").value) return message("התאריך הראשון צריך להיות לפני השני."); draw(); };
 $("range").onclick = e => { const n = Number(e.target.dataset.days); if (!n) return; $("to").value = iso(new Date()); $("from").value = shift($("to").value, 1 - n); draw(); };
 $("filters").onchange = () => draw();
 $("refresh").onclick = () => draw();
@@ -366,7 +401,7 @@ $("refresh").onclick = () => draw();
 let lastDay = iso(new Date());
 function refreshSales() {
   const now = iso(new Date());
-  if (document.hidden || !session.get("refresh") || $("app").hidden || tab !== "today") return;
+  if (document.hidden || !session.get("refresh") || $("app").hidden || !daily(tab)) return;
   if ($("from").value === lastDay) $("from").value = $("to").value = now;
   lastDay = now;
   if ($("from").value === now) draw(true, true);
