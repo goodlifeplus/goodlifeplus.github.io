@@ -8,7 +8,7 @@ const shift = (day, n) => { const d = new Date(day + "T12:00:00"); d.setDate(d.g
 const short = day => `${day.slice(8, 10)}.${day.slice(5, 7)}`;
 const WEEKDAYS = ["ראשון", "שני", "שלישי", "רביעי", "חמישי", "שישי", "שבת"];
 const TITLES = { today: "מכירות", items: "מוצרים", order: "הזמנות", unsold: "מוצרים תקועים", costs: "עלויות לבדיקה", stock: "מלאי", workers: "עובדות", count: "ספירת מלאי", log: "ספירות ומשלוחים", more: "עוד" };
-const HISTORY = "2026-11-23", VAT = 1.18;  // first day of saved sales; prices include VAT, costs do not
+const HISTORY = "2026-11-23", VAT = 1.18, MARKUP = 1.3;  // first day of saved sales; prices include VAT, costs do not; the cost of the general department is estimated as price before VAT / MARKUP
 let grouped = false, orderFrom = null; const orderQty = new Map();  // typed order quantities by barcode
 let access = "", expires = 0, refreshing = null, tab = "today", turn = 0;
 
@@ -57,7 +57,7 @@ function alerts(h) {
   if (h.counted < h.items) out.push(box("count", "info", h.counted ? "הספירה עוד לא הושלמה" : "עוד לא נספר מלאי", `${plain.format(h.counted)} מתוך ${plain.format(h.items)} מוצרים נספרו`, el("p", { textContent: "בלי ספירה אין לי איך לדעת מה עומד להיגמר ומה להזמין. הכי משתלם להתחיל מהמוצרים שנמכרים הרבה." }), jump("לספירה", "count")));
   if (h.low_count) out.push(box("low", "bad", "עומדים להיגמר", count(h.low_count), ...h.low.map(r => entry(r.name, r.supplier, [["במלאי", plain.format(r.stock)], ...(hasMin(r) ? [["מינימום", plain.format(r.min)]] : []), ...(r.daily > 0 ? [["מספיק ל:", daysLeft(r)]] : [])])), jump("לרשימת ההזמנות", "order")));
   if (h.loss.length) out.push(box("loss", "bad", "נמכרו בהפסד ב-7 ימים", `${count(h.loss.length)}, ${money(-h.loss.reduce((s, r) => s + r.profit, 0))}`, el("p", { textContent: "המחיר בלי מע״מ היה נמוך מהעלות בקטלוג. כדאי לבדוק מחיר, הנחה או עלות שגויה." }), ...h.loss.slice(0, 30).map(r => entry(r.name, r.barcode, [["הפסד", money(-r.profit)], ["כמות", plain.format(r.qty)]]))));
-  if (h.general > 0) out.push(box("general", "warnbox", "מכירות בלי ברקוד ב-30 יום", `${money(h.general)}, ${percent(h.general / h.month_total * 100)} מהמכירות`, el("p", { textContent: "אלה מכירות שהוקלדו בקופה כ\"מחלקה כללית\". אין לי איך לדעת איזה מוצר נמכר, אז הן לא יורדות מהמלאי ולא נכללות ברווח." })));
+  if (h.general > 0) out.push(box("general", "warnbox", "מכירות בלי ברקוד ב-30 יום", `${money(h.general)}, ${percent(h.general / h.month_total * 100)} מהמכירות`, el("p", { textContent: "אלה מכירות שהוקלדו בקופה כ\"מחלקה כללית\". אין לי איך לדעת איזה מוצר נמכר, אז הן לא יורדות מהמלאי. " + (general ? "הרווח מהן משוער: כאילו הוספת 30% על העלות." : "כרגע הן לא נכללות ברווח.") })));
   return out;
 }
 const searchWords = () => { const w = $("search").value.replace(/["\\,()*%_]/g, " ").trim().split(/\s+/).join("*"); return w.length > 1 ? w : ""; };
@@ -93,26 +93,41 @@ function chart(title, points) { // points: [axis label, full label, deals, total
   return card(el("h2", { textContent: title }), el("div", { className: "chart" }, ...bars), el("div", { className: "axis" }, ...points.map((p, i) => el("span", { textContent: points.length > 16 && i % 5 ? "" : p[0] }))), detail);
 }
 
+let general = memory.get("general") !== "off";  // whether the estimated profit of the general department is part of the profit; kept on this phone
+const isGeneral = r => (r.name || "").startsWith("מחלקה כללית"), guessed = r => general && r.cost === null && isGeneral(r), leftOut = r => !general && r.cost === null && isGeneral(r);
+function generalSwitch() {
+  const box = el("input", { type: "checkbox", checked: general, onchange() { general = box.checked; memory.set("general", general ? "" : "off"); draw(true).then(() => $("view").querySelector(".switch input")?.focus({ preventScroll: true })); } }); box.setAttribute("role", "switch");
+  return el("label", { className: "card switch" }, el("span", {}, el("b", { textContent: "לכלול מחלקה כללית" }), el("span", { textContent: general ? "ברווח יש גם 30% משוער על המכירות האלה" : "הרווח בלי המכירות האלה. סך המכירות לא משתנה" })), box);
+}
+const estimate = r => r.net - r.net / MARKUP;
+/** Sales of items with no cost count as sales only, except the general department, whose profit is estimated. */
 function totals(rows) {
-  const t = { revenue: 0, cost: 0, profit: 0, costedNet: 0, missing: false };
-  for (const r of rows) { t.revenue += r.revenue; if (r.cost === null) t.missing = true; else { t.cost += r.cost; t.profit += r.profit; t.costedNet += r.net; } }
+  const t = { revenue: 0, cost: 0, profit: 0, costedNet: 0, estimated: 0, missing: false };
+  for (const r of rows) {
+    t.revenue += r.revenue;
+    if (r.cost === null && !guessed(r)) { t.missing ||= !leftOut(r); continue; }
+    const e = guessed(r) ? estimate(r) : 0;
+    t.costedNet += r.net; t.cost += r.cost ?? r.net - e; t.profit += r.profit ?? e; t.estimated += e;
+  }
   return t;
 }
 const margin = t => t.costedNet > 0 ? percent(t.profit / t.costedNet * 100) : "-";
-const MISSING = "יש מוצרים בלי עלות. הם נכללים במכירות אבל לא ברווח.";
+const MISSING = "יש מוצרים בלי עלות. הם נכללים במכירות אבל לא ברווח.", ESTIMATED = "רווח משוער: במכירות של \"מחלקה כללית\" אין עלות, אז הרווח מחושב כאילו הוספת 30% על העלות.";
 
 // ---- screens: each returns the elements to show ----
 const screens = {
   async today() {
     const day = $("from").value, [h, times] = await Promise.all([rpc("home", { p_day: day }), rpc("sales_by_time", { p_from: shift(day, -30), p_to: day })]);
+    for (const k of [h.now, h.before]) { if (!general) k.estimated = 0; k.all = k.profit + (k.estimated ?? 0); }
     const hours = new Map(), days = new Map(), { now, before } = h, avg = k => k.deals ? k.total / k.deals : 0, old = before.deals > 0;
     for (const r of times) { const d = days.get(r.day) || [0, 0]; days.set(r.day, [d[0] + r.deals, d[1] + r.total]); if (r.day === day) hours.set(r.hour, [r.deals, r.total]); }
     const out = [], gain = (a, b) => old && b > 0 && now.deals ? change(a / b * 100 - 100) : "";
     const box = el("div", { className: "hero two" }, el("div", {}, el("span", { textContent: "מכירות כולל מע״מ" }), el("strong", { textContent: money(now.total) }), gain(now.total, before.total)),
-      el("div", {}, el("span", { textContent: "רווח גולמי" }), el("strong", { textContent: money(now.profit) }), gain(now.profit, before.profit)));
+      el("div", {}, el("span", { textContent: "רווח גולמי" }), el("strong", { textContent: money(now.all) }), gain(now.all, before.all)));
+    if (now.estimated) box.append(el("p", { textContent: `מזה רווח משוער: ${money(now.estimated)}` }));
     if (old && now.deals) box.append(el("p", { textContent: `בהשוואה ליום ${weekday(day)} שעבר${h.partial ? ", עד אותה שעה" : ""}` }));
     const tile = (name, value, mark) => el("div", { className: "tile" }, el("span", { textContent: name }), el("strong", { textContent: value }), mark);
-    out.push(box, el("div", { className: "tiles" }, tile("עסקאות", plain.format(now.deals), gain(now.deals, before.deals)), tile("ממוצע לעסקה", now.deals ? money(avg(now)) : "-", gain(avg(now), avg(before)))));
+    out.push(box, generalSwitch(), el("div", { className: "tiles" }, tile("עסקאות", plain.format(now.deals), gain(now.deals, before.deals)), tile("ממוצע לעסקה", now.deals ? money(avg(now)) : "-", gain(avg(now), avg(before)))));
     if (!now.deals) out.push(note("אין מכירות ליום הזה, או שהן עוד לא הגיעו מהקופה."));
     out.push(...alerts(h));
     if (now.deals) {
@@ -127,15 +142,16 @@ const screens = {
     if (words) return search(words);
     const rows = await rpc("sales_by_item", { p_from: $("from").value, p_to: $("to").value });
     if (!rows.length) return [note("אין מכירות בתאריכים האלה.")];
-    const t = totals(rows), out = [hero("מכירות כולל מע״מ", money(t.revenue)), tiles([["עלות", money(t.cost)], ["רווח גולמי", money(t.profit)], ["אחוז רווח", margin(t)]])];
+    const t = totals(rows), out = [hero("מכירות כולל מע״מ", money(t.revenue)), tiles([["עלות", money(t.cost)], ["רווח גולמי", money(t.profit)], ["אחוז רווח", margin(t)], ...(t.estimated ? [["מזה רווח משוער", money(t.estimated)]] : [])]), generalSwitch()];
+    if (t.estimated) out.push(el("p", { className: "muted", textContent: ESTIMATED }));
     if (t.missing) out.push(note(MISSING));
     if (grouped) {
       const groups = [...groupBySupplier(rows)].map(([name, list]) => ({ name, ...totals(list) })).sort((a, b) => b.revenue - a.revenue);
-      out.push(list(groups, g => entry(g.name, "", [["מכירות", money(g.revenue)], ["עלות", money(g.cost)], ["רווח", money(g.profit)], ["", margin(g)]])));
+      out.push(list(groups, g => entry(g.name, "", [["מכירות", money(g.revenue)], ["עלות", money(g.cost)], ["רווח", money(g.profit)], ...(g.estimated ? [["מזה משוער", money(g.estimated)]] : []), ["", margin(g)]])));
     } else {
-      const value = { revenue: r => r.revenue, profit: r => r.profit ?? -Infinity, qty: r => r.qty }[$("sort").value];
+      const value = { revenue: r => r.revenue, profit: r => r.profit ?? (guessed(r) ? estimate(r) : -Infinity), qty: r => r.qty }[$("sort").value];
       rows.sort((a, b) => value(b) - value(a));
-      out.push(list(rows, r => entry(r.name || r.barcode, `${r.barcode} · ${r.supplier}`, [["מכירות", money(r.revenue)], ["כמות", plain.format(r.qty)], ...(r.cost === null ? [["עלות", "לא רשומה"]] : [["רווח", money(r.profit)], ["", margin(totals([r]))]])])));
+      out.push(list(rows, r => entry(r.name || r.barcode, `${r.barcode} · ${r.supplier}`, [["מכירות", money(r.revenue)], ["כמות", plain.format(r.qty)], ...(leftOut(r) ? [["רווח", "לא נכלל"]] : r.cost === null && !guessed(r) ? [["עלות", "לא רשומה"]] : [[guessed(r) ? "רווח משוער" : "רווח", money(r.profit ?? estimate(r))], ["", margin(totals([r]))]])])));
     }
     return out;
   },
@@ -275,7 +291,7 @@ function costCheck(items, sold) {
     ["רווח נמוך מאוד", "פחות מ-10% רווח. אולי העלות נרשמה גבוהה מדי."],
     ["רווח גבוה מאוד", "יותר מ-70% רווח. אולי העלות נרשמה נמוכה מדי, למשל עלות של יחידה במקום של חבילה."]].map(([title, why]) => ({ title, why, rows: [] }));
   for (const i of items) {
-    if (i.name.startsWith("מחלקה כללית")) continue;
+    if (isGeneral(i)) continue;
     const s = sold.get(i.barcode) || { qty: 0, net: 0, revenue: 0, profit: 0 }, net = i.sale_price / VAT, margin = net > 0 ? (net - i.cost) / net * 100 : 0;
     const g = !(i.cost > 0) ? 1 : !(i.sale_price > 0) ? -1 : i.cost > net ? 0 : s.qty > 0 && s.profit < -0.005 ? 2 : margin < 10 ? 3 : margin > 70 ? 4 : -1;
     if (g >= 0) groups[g].rows.push({ ...i, net, margin, qty: s.qty, revenue: s.revenue, profit: s.profit ?? 0 });
