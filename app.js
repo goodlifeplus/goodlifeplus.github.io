@@ -7,7 +7,7 @@ const iso = d => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOStri
 const shift = (day, n) => { const d = new Date(day + "T12:00:00"); d.setDate(d.getDate() + n); return iso(d); };
 const short = day => `${day.slice(8, 10)}.${day.slice(5, 7)}`;
 const WEEKDAYS = ["ראשון", "שני", "שלישי", "רביעי", "חמישי", "שישי", "שבת"];
-const TITLES = { today: "מכירות", receipts: "קבלות", items: "מוצרים", order: "הזמנות", unsold: "מוצרים תקועים", costs: "עלויות לבדיקה", stock: "מלאי", workers: "עובדות", count: "ספירת מלאי", log: "ספירות ומשלוחים", more: "עוד" };
+const TITLES = { today: "מכירות", receipts: "קבלות", items: "מוצרים", order: "הזמנות", unsold: "מוצרים תקועים", costs: "עלויות לבדיקה", stock: "מלאי", workers: "עובדות", count: "ספירת מלאי", log: "תנועות מלאי", more: "עוד" };
 const HISTORY = "2026-11-23", VAT = 1.18, MARKUP = 1.3;  // first day of saved sales; prices include VAT, costs do not; the cost of the general department is estimated as price before VAT / MARKUP
 let grouped = false, orderFrom = null; const orderQty = new Map();  // typed order quantities by barcode
 const daily = t => t === "today" || t === "receipts";  // screens that show one day
@@ -138,6 +138,23 @@ function receipt(d, items) {
   box.dataset.key = `${d.paydesk}-${d.id_deal}`; return box;
 }
 
+/** Name and cost of these barcodes. */
+async function itemsOf(barcodes) {
+  const codes = [...new Set(barcodes)], parts = [];
+  for (let n = 0; n < codes.length; n += 100) parts.push(read(`items?select=barcode,name,cost&barcode=in.(${encodeURIComponent(codes.slice(n, n + 100).map(b => `"${b.replace(/["\\]/g, "\\$&")}"`).join(","))})`));
+  return new Map((await Promise.all(parts)).flat().map(i => [i.barcode, i]));
+}
+/** What customers brought back in the last 30 days: items with more returned than sold in the same deal. A line cancelled during a sale is not a return. */
+async function returned() {
+  const deals = await read(`deals?select=id_deal,sale_lines(barcode,qty,at),back:sale_lines!inner(qty)&back.qty=lt.0&at=gte.${shift(iso(new Date()), -30)}&order=at.desc`), out = [];
+  for (const d of deals) {
+    const sum = new Map();
+    for (const l of d.sale_lines) { const s = sum.get(l.barcode) || { barcode: l.barcode, qty: 0, at: l.at, id_deal: d.id_deal }; s.qty -= l.qty; sum.set(l.barcode, s); }
+    out.push(...[...sum.values()].filter(s => s.qty > 0.0005));
+  }
+  return out;
+}
+
 // ---- screens: each returns the elements to show ----
 const screens = {
   async today() {
@@ -168,9 +185,7 @@ const screens = {
   async receipts() {
     const day = $("from").value, deals = await read(`deals?select=paydesk,id_deal,at,total,is_live,pay,sale_lines(line_no,barcode,qty,amount,tax,discount)&at=gte.${day}&at=lt.${shift(day, 1)}&order=at.desc,id_deal.desc`);
     if (!deals.length) return [note("אין מכירות ליום הזה, או שהן עוד לא הגיעו מהקופה.")];
-    const codes = [...new Set(deals.flatMap(d => d.sale_lines.map(l => l.barcode)))], parts = [];
-    for (let n = 0; n < codes.length; n += 100) parts.push(read(`items?select=barcode,name,cost&barcode=in.(${encodeURIComponent(codes.slice(n, n + 100).map(b => `"${b.replace(/["\\]/g, "\\$&")}"`).join(","))})`));
-    const items = new Map((await Promise.all(parts)).flat().map(i => [i.barcode, i]));
+    const items = await itemsOf(deals.flatMap(d => d.sale_lines.map(l => l.barcode)));
     return [el("p", { className: "muted", textContent: `${deals.length === 1 ? "עסקה אחת" : `${plain.format(deals.length)} עסקאות`}${hidden ? "" : `, ${money(deals.reduce((s, d) => s + d.total, 0))}`}. לחיצה על עסקה פותחת את הקבלה.` }), ...deals.map(d => receipt(d, items))];
   },
   async items() {
@@ -234,15 +249,15 @@ const screens = {
     return out;
   },
   async stock() {
-    let [rows, plan] = await Promise.all([rpc("stock_now"), rpc("plan")]); $("how").open = !rows.length;
+    let [rows, plan, back] = await Promise.all([rpc("stock_now"), rpc("plan"), returned()]); $("how").open = !rows.length;
     if (!rows.length) return [note("עוד לא נספרו מוצרים. סורקים מוצר, רושמים כמה יש ולוחצים על הכפתור הכחול. מכאן כל מכירה בקופה תוריד מהמלאי לבד.")];
     const by = new Map(plan.map(p => [p.barcode, p]));
-    rows = bySupplier(rows.map(r => ({ daily: 0, cover: 7, min: null, ...by.get(r.barcode), ...r })));
+    rows = bySupplier(rows.map(r => ({ daily: 0, cover: 7, min: null, ...by.get(r.barcode), ...r, back: back.reduce((s, b) => s + (b.barcode === r.barcode && b.at > r.counted_at ? b.qty : 0), 0) })));
     const out = [hero("שווי המלאי לפי עלות", money(rows.reduce((s, r) => s + Math.max(r.stock, 0) * (r.cost || 0), 0))), tiles([["מוצרים שנספרו", plain.format(rows.length)], ["אזלו", plain.format(rows.filter(r => r.stock <= 0).length)], ["עומדים להיגמר", plain.format(rows.filter(r => r.stock > 0 && runningOut(r)).length)]])];
     if (rows.some(r => r.stock < 0)) out.push(note("יש מוצרים עם מלאי במינוס. כדאי לספור אותם שוב."));
     const keep = { out: r => r.stock <= 0, low: r => r.stock > 0 && runningOut(r), minus: r => r.stock < 0 }[$("state").value];
     if (keep) rows = rows.filter(keep);
-    out.push(rows.length ? list(rows, r => { const row = entry(r.name, `${r.barcode} · ${r.supplier}`, [["במלאי", plain.format(r.stock)], ["שווי", r.cost > 0 ? money(Math.max(r.stock, 0) * r.cost) : "אין עלות"], ...(r.stock > 0 && r.daily > 0 ? [["מספיק ל:", daysLeft(r)]] : []), ["נספר", plain.format(r.counted)], ["הגיע", plain.format(r.received)], ["נמכר", plain.format(r.sold)], ["ספירה", `${short(r.counted_at)} ${r.who}`]]);
+    out.push(rows.length ? list(rows, r => { const row = entry(r.name, `${r.barcode} · ${r.supplier}`, [["במלאי", plain.format(r.stock)], ["שווי", r.cost > 0 ? money(Math.max(r.stock, 0) * r.cost) : "אין עלות"], ...(r.stock > 0 && r.daily > 0 ? [["מספיק ל:", daysLeft(r)]] : []), ["נספר", plain.format(r.counted)], ["הגיע", plain.format(r.received)], ["נמכר", plain.format(r.sold + r.back)], ...(r.back ? [["זיכוי, חזר למלאי", plain.format(r.back)]] : []), ["ספירה", `${short(r.counted_at)} ${r.who}`]]);
       if (r.stock <= 0 || runningOut(r)) row.querySelector(".name").append(" ", el("span", { className: "pill " + (r.stock <= 0 ? "out" : "low"), textContent: r.stock <= 0 ? "אזל" : "עומד להיגמר" })); return withMin(row, r); }) : note("אין מוצרים כאלה."));
     return out;
   },
@@ -304,9 +319,13 @@ const screens = {
     return [box];
   },
   async log() {
-    const log = await rpc("stock_log"), kinds = { count: "נספר", extra: "נוסף לספירה", receipt: "משלוח" };
-    if (!log.length) return [note("עוד אין ספירות או משלוחים.")];
-    return [el("p", { className: "muted", textContent: "רק מכאן אפשר למחוק. לעובדות אין אפשרות כזאת." }), list(log, r => {
+    const [moves, back, stock] = await Promise.all([rpc("stock_log"), returned(), rpc("stock_now")]), kinds = { count: "נספר", extra: "נוסף לספירה", receipt: "משלוח" };
+    const names = await itemsOf(back.map(b => b.barcode)), counted = new Map(stock.map(s => [s.barcode, s.counted_at]));
+    const log = [...moves, ...back.map(b => ({ ...b, kind: "back", name: names.get(b.barcode)?.name || b.barcode }))].sort((a, b) => a.at < b.at ? 1 : a.at > b.at ? -1 : 0);
+    if (!log.length) return [note("עוד אין ספירות, משלוחים או זיכויים.")];
+    const where = r => isGeneral(r) ? "בלי ברקוד, לא משפיע על המלאי" : !counted.has(r.barcode) ? "המוצר עוד לא נספר" : r.at > counted.get(r.barcode) ? "נוסף למלאי" : "לפני הספירה, לא משנה את המלאי";
+    return [el("p", { className: "muted", textContent: "זיכויים מהקופה מגיעים לבד, מ-30 הימים האחרונים. ספירות ומשלוחים אפשר למחוק רק מכאן, ולעובדות אין אפשרות כזאת." }), list(log, r => {
+      if (r.kind === "back") return entry(r.name, `${short(r.at)} ${r.at.slice(11, 16)} · עסקה ${r.id_deal} · ${r.barcode}`, [["זיכוי", "\u2066+" + plain.format(r.qty) + "\u2069"], ["מצב", where(r)]]);
       const row = entry(r.name, `${[r.who, r.place, `${short(r.at)} ${r.at.slice(11, 16)}`, r.barcode].filter(Boolean).join(" · ")}`, [[kinds[r.kind], plain.format(r.qty)]]);
       row.append(el("button", { type: "button", className: "delete", textContent: "מחיקה", onclick: async e => {
         const what = { count: "הספירה", extra: "התוספת לספירה", receipt: "המשלוח" }[r.kind];
