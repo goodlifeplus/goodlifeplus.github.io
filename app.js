@@ -122,15 +122,17 @@ const MISSING = "יש מוצרים בלי עלות. הם נכללים במכיר
 
 const PAID = { 0: "מזומן", 1: "צ׳ק", 2: "כרטיס אשראי" };  // as Aviv numbers them
 const paid = p => (PAID[p.kind] || "אחר") + (p.kind === 2 ? p.n > 1 ? `, ${plain.format(p.n)} תשלומים` : ", תשלום אחד" : "");
-/** One sale. Prices are what was paid, after any discount; the profit is shown only here, to the owner. */
+/** One sale. Each line shows the full price, the discount and what was paid; the profit is shown only here, to the owner. */
 function receipt(d, items) {
   const lines = d.sale_lines.sort((a, b) => a.line_no - b.line_no).map(l => { const i = items.get(l.barcode), net = l.amount - l.tax, cost = i?.cost > 0 ? i.cost * l.qty : null; return { ...l, name: i?.name || l.barcode, revenue: l.amount, net, cost, profit: cost === null ? null : net - cost }; });
   const pair = (name, value, className = "") => el("div", { className: "pair " + className }, el("span", { textContent: name }), el("b", { textContent: value }));
+  const gross = l => l.amount + (l.discount || 0), cut = l => Math.abs(l.discount || 0) >= 0.005, saved = lines.reduce((s, l) => s + (l.discount || 0), 0);
   const t = totals(lines), round = d.total - t.revenue, time = d.at.slice(11, 16), known = lines.some(r => r.cost !== null || guessed(r));
   const box = el("details", { className: "card slip" }, el("summary", {}, el("div", { className: "grow" }, el("b", { textContent: time }), el("span", { textContent: `${d.pay ? [...new Set(d.pay.map(p => PAID[p.kind] || "אחר"))].join(" + ") + " · " : ""}${lines.length === 1 ? "שורה אחת" : `${plain.format(lines.length)} שורות`} · עסקה ${d.id_deal}` })), el("strong", { textContent: money(d.total) })),
     el("div", { className: "paper" }, el("div", { className: "shop" }, el("b", { textContent: "החיים הטובים פלוס" }), el("span", { textContent: `יום ${weekday(d.at.slice(0, 10))} ${short(d.at)}.${d.at.slice(0, 4)} · ${time}` }), el("span", { textContent: `עסקה ${d.id_deal}` })),
-      ...lines.map(l => el("div", { className: "line" }, el("div", {}, el("div", { className: "name", textContent: l.name }), el("span", { textContent: `${l.qty < 0 ? "החזרה: " : ""}${plain.format(Math.abs(l.qty))} × ${money(l.qty ? l.amount / l.qty : 0)}` })), el("b", { textContent: money(l.amount) }))),
-      ...(Math.abs(round) >= 0.005 ? [pair("עיגול", money(round))] : []), pair("סה״כ", money(d.total), "sum"), pair("מזה מע״מ", money(lines.reduce((s, l) => s + l.tax, 0)), "soft"),
+      ...lines.map(l => el("div", { className: "bought" }, el("div", { className: "line" }, el("div", {}, el("div", { className: "name", textContent: l.name }), el("span", { textContent: `${l.qty < 0 ? "החזרה: " : ""}${plain.format(Math.abs(l.qty))} × ${money(l.qty ? gross(l) / l.qty : 0)}` })), el("b", { textContent: money(gross(l)) })),
+        ...(cut(l) ? [pair("הנחה או מבצע", money(-l.discount), "cut"), pair("שולם", money(l.amount))] : []))),
+      ...(Math.abs(round) >= 0.005 ? [pair("עיגול", money(round))] : []), ...(Math.abs(saved) >= 0.005 ? [pair("סה״כ הנחות ומבצעים", money(-saved), "cut")] : []), pair("סה״כ", money(d.total), "sum"), pair("מזה מע״מ", money(lines.reduce((s, l) => s + l.tax, 0)), "soft"),
       el("div", { className: "how" }, ...(d.pay ? d.pay.map(p => pair(paid(p), money(p.sum))) : [pair("איך שולם", d.is_live ? "יופיע אחרי סגירת Z" : "לא ידוע")])),
       hidden ? "" : el("div", { className: "mine" }, pair("רווח גולמי, רק אצלך", known ? money(t.profit) : "אין עלות"), ...(t.estimated ? [pair("מזה רווח משוער", money(t.estimated))] : []), ...(t.missing && known ? [el("span", { textContent: "בלי מוצרים שאין להם עלות" })] : []), ...(lines.some(leftOut) ? [el("span", { textContent: "בלי מחלקה כללית" })] : []))));
   box.dataset.key = `${d.paydesk}-${d.id_deal}`; return box;
@@ -164,7 +166,7 @@ const screens = {
   },
   /** Every sale of the day as a receipt: tap one to see what was bought. */
   async receipts() {
-    const day = $("from").value, deals = await read(`deals?select=paydesk,id_deal,at,total,is_live,pay,sale_lines(line_no,barcode,qty,amount,tax)&at=gte.${day}&at=lt.${shift(day, 1)}&order=at.desc,id_deal.desc`);
+    const day = $("from").value, deals = await read(`deals?select=paydesk,id_deal,at,total,is_live,pay,sale_lines(line_no,barcode,qty,amount,tax,discount)&at=gte.${day}&at=lt.${shift(day, 1)}&order=at.desc,id_deal.desc`);
     if (!deals.length) return [note("אין מכירות ליום הזה, או שהן עוד לא הגיעו מהקופה.")];
     const codes = [...new Set(deals.flatMap(d => d.sale_lines.map(l => l.barcode)))], parts = [];
     for (let n = 0; n < codes.length; n += 100) parts.push(read(`items?select=barcode,name,cost&barcode=in.(${encodeURIComponent(codes.slice(n, n + 100).map(b => `"${b.replace(/["\\]/g, "\\$&")}"`).join(","))})`));
