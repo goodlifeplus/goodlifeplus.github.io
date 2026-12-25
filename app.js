@@ -385,19 +385,22 @@ async function showPicked() {
   const show = (...parts) => { if (mine !== pick) return; $("picked").replaceChildren(...parts); $("picked").hidden = false; };
   show(el("div", { className: "muted", textContent: "מחפש את המוצר..." }));
   try {
-    const wanted = [...new Set([code, code.replace(/^0+/, ""), "0" + code, "00" + code])].filter(Boolean);
+    const wanted = sameCode(code);
     const found = await read(`items?select=barcode,name,supplier_id,cost,sale_price&barcode=in.(${encodeURIComponent(wanted.map(b => `"${b}"`).join(","))})`);
-    const item = found.find(i => i.barcode === code) || found[0];
+    const item = wanted.map(b => found.find(i => i.barcode === b)).find(Boolean);
     if (!item) return ($("picked").classList.add("missing"), show(el("div", { className: "name big", textContent: "מוצר לא נמצא" }), el("div", { textContent: `הברקוד: ${code}. אפשר לסרוק שוב או להקליד את הברקוד.` })));
     const [supplier, stock, status, rule] = await Promise.all([item.supplier_id === null ? [] : read(`suppliers?select=name&id=eq.${item.supplier_id}`), rpc("stock_now"), rpc("owner_count_status", { p_barcode: item.barcode }), read(`order_rule?select=min_qty&barcode=eq.${encodeURIComponent(item.barcode)}`)]);
-    if (mine === pick) countButtons(status);
+    if (mine === pick) { countButtons(status); $("barcode").value = item.barcode; }
     const now = stock.find(s => s.barcode === item.barcode);
     show(el("div", { className: "name big", textContent: item.name }), el("div", { className: "muted", textContent: [item.barcode, supplier[0]?.name].filter(Boolean).join(" · ") }),
       facts([["מחיר", item.sale_price > 0 ? money(item.sale_price) : "לא רשום"], ["עלות", item.cost > 0 ? money(item.cost) : "לא רשומה"], ["במלאי", now ? plain.format(now.stock) : "עוד לא נספר"], ...(status.counted > 0 ? [["נספר", plain.format(status.counted)]] : [])]), minimum({ barcode: item.barcode, name: item.name, min: rule[0] ? rule[0].min_qty : null }));
   } catch (err) { if (mine === pick) { clearPicked(); if (!err.quiet) message(err instanceof TypeError ? "אין חיבור לאינטרנט. כדאי לנסות שוב." : err.message); } }
 }
 $("barcode").onchange = showPicked; $("barcode").oninput = clearPicked;
-$("scan").onclick = () => scanner.start(c => { $("barcode").value = c; showPicked(); });
+let codes = null;  // every barcode in the catalog, so the scanner can tell a wrong reading
+async function loadCodes() { try { const all = new Set(); for (let n = 0, part; n < 50; n++) { part = await read(`items?select=barcode&order=barcode&limit=1000&offset=${n * 1000}`); part.forEach(i => all.add(i.barcode)); if (part.length < 1000) break; } codes = all; } catch { /* next time */ } }
+scanner.known = code => codes ? sameCode(code).some(b => codes.has(b)) : null;
+$("scan").onclick = () => { if (!codes) loadCodes(); scanner.start(c => { $("barcode").value = c; showPicked(); }); };
 $("stop").onclick = () => scanner.stop();
 $("receive").onsubmit = async e => {
   e.preventDefault(); const button = e.submitter; if (button) button.disabled = true;

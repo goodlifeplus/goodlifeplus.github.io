@@ -36,43 +36,131 @@ async function request(path, body, token) {
   return data;
 }
 
-/** Barcode scanning with the phone camera. Uses the phone's own reader, or zxing where there is none (iPhone). */
+/** Is the last digit of an EAN or UPC code right? */
+const checkOk = b => /^(\d{8}|\d{12,13})$/.test(b) && [...b].reverse().reduce((s, d, i) => s + Number(d) * (i % 2 ? 3 : 1), 0) % 10 === 0;
+/** Ways the register may keep the same barcode, best first: other leading zeros, a stray ";", or without the last digit. */
+function sameCode(code) {
+  const c = code.trim(), all = [c, c.toUpperCase(), c.replace(/^0+/, ""), "0" + c, "00" + c, c + ";", ";" + c];
+  if (/^\d{13}$/.test(c) && checkOk(c) && !checkOk(c.slice(0, 12))) all.push(c.slice(0, 12));
+  return [...new Set(all)].filter(b => b && b !== "0;" && b !== ";");
+}
+
+/** Barcode scanning with the phone camera. Uses the phone's own reader, and zxing where there is none (iPhone) or when it finds nothing. */
 const scanner = {
-  stream: null, reader: null, timer: null, active: false, audio: null,
+  stream: null, timer: null, active: false, audio: null, run: 0, last: "", times: 0,
+  known: () => null,  // set by each page: is this barcode in the catalog? null = the list is not here
   beep() {
     if (navigator.vibrate) navigator.vibrate(80);
     try { const o = this.audio.createOscillator(), g = this.audio.createGain(); o.frequency.value = 1000; g.gain.value = 0.15; o.connect(g).connect(this.audio.destination); o.start(); o.stop(this.audio.currentTime + 0.12); } catch { /* no sound */ }
   },
   stop() {
-    this.active = false; clearInterval(this.timer); this.timer = null;
-    if (this.reader) { this.reader.reset(); this.reader = null; }
+    this.active = false; this.run++; clearTimeout(this.timer); this.timer = null; this.last = ""; this.times = 0;
     if (this.stream) { this.stream.getTracks().forEach(t => t.stop()); this.stream = null; }
     $("video").srcObject = null; $("camera").hidden = true;
+  },
+  /** How many times in a row a code must be read. Codes in the catalog pass quickly; short ones are often a piece of a longer barcode. */
+  needed(code, format) {
+    const loose = format === "itf" || format === "codabar", strong = ["ean_13", "upc_a", "code_128"].includes(format), known = this.known(code);
+    if (loose && code.length < 6) return Infinity;
+    if (known) return strong ? 2 : loose ? 4 : 3;
+    return known === null ? strong ? 3 : 8 : strong ? 5 : 15;
+  },
+  /** Counts a reading. True when the code can be trusted. */
+  sure(code, format) {
+    if (["ean_13", "ean_8", "upc_a"].includes(format) && !checkOk(code)) return false;
+    this.times = code === this.last ? this.times + 1 : 1; this.last = code;
+    return this.times >= this.needed(code, format);
+  },
+  /** The part of the camera picture inside the frame on the screen. */
+  frame(video) {
+    const W = video.videoWidth, H = video.videoHeight, scale = Math.max(video.clientWidth / W, video.clientHeight / H) || 1;
+    const w = Math.min(W, video.clientWidth / scale || W) * 0.92, h = Math.min(H, video.clientHeight / scale || H) * 0.5;
+    return { x: (W - w) / 2, y: (H - h) / 2, w, h };
+  },
+  canvas: document.createElement("canvas"),
+  cut(video, f, most) {
+    const k = Math.min(1, most / f.w), c = this.canvas; c.width = Math.round(f.w * k); c.height = Math.round(f.h * k);
+    c.getContext("2d", { willReadFrequently: true }).drawImage(video, f.x, f.y, f.w, f.h, 0, 0, c.width, c.height); return c;
+  },
+  /** One reading with the phone's own reader: the barcode nearest to the middle of the frame. */
+  async native(detector, video, turn) {
+    const f = this.frame(video), whole = turn % 3 === 2, list = await detector.detect(whole ? video : this.cut(video, f, 1920));
+    const middle = whole ? [f.x + f.w / 2, f.y + f.h / 2] : [this.canvas.width / 2, this.canvas.height / 2];
+    return list.map(c => { const b = c.boundingBox, x = b.x + b.width / 2, y = b.y + b.height / 2; return { code: c.rawValue.trim(), format: c.format, away: Math.hypot(x - middle[0], y - middle[1]), inside: !whole || (Math.abs(x - middle[0]) < f.w / 2 && Math.abs(y - middle[1]) < f.h / 2) }; })
+      .filter(c => c.code && c.inside).sort((a, b) => a.away - b.away)[0];
+  },
+  loading: null,
+  zxing() { return this.loading ??= new Promise((ok, no) => window.ZXing ? ok() : document.head.append(el("script", { src: "zxing.min.js?v=0.23.0", onload: ok, onerror: no }))).catch(e => { this.loading = null; throw e; }); },
+  decoder: null,
+  /** One reading with zxing. The two ways to tell black from white take turns, and so do two picture sizes. */
+  byZxing(video, turn) {
+    const Z = window.ZXing;
+    if (!this.decoder) { this.decoder = new Z.MultiFormatReader(); this.decoder.setHints(new Map([[Z.DecodeHintType.TRY_HARDER, true], [Z.DecodeHintType.POSSIBLE_FORMATS, ["EAN_13", "EAN_8", "UPC_A", "UPC_E", "CODE_128", "CODE_39", "CODE_93", "ITF", "CODABAR"].map(n => Z.BarcodeFormat[n])]])); }
+    const source = new Z.HTMLCanvasElementLuminanceSource(this.cut(video, this.frame(video), turn % 4 < 2 ? 1280 : 800));
+    try { const r = this.decoder.decodeWithState(new Z.BinaryBitmap(turn % 2 ? new Z.GlobalHistogramBinarizer(source) : new Z.HybridBinarizer(source))); return { code: r.getText().trim(), format: Z.BarcodeFormat[r.getBarcodeFormat()].toLowerCase() }; }
+    catch { return undefined; }  // nothing found in this picture
+  },
+  tools: null,
+  /** The frame, the light and the zoom around the camera picture. */
+  dress() {
+    if (this.tools) return;
+    const video = $("video"), box = el("div", { className: "finder" }); video.before(box); box.append(video, el("i"));
+    const button = text => el("button", { type: "button", className: "second", textContent: text, hidden: true });
+    this.tools = { light: button("פנס"), zoom: button("הגדלה"), tip: el("p", { className: "muted" }) };
+    box.after(el("div", { className: "row" }, this.tools.light, this.tools.zoom), this.tools.tip);
+  },
+  async open(want) {
+    const get = video => navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1920 }, height: { ideal: 1080 }, ...video } });
+    let stream = await get(want);
+    try {  // some phones open a wide or macro back camera; the main one is number 0
+      const main = (await navigator.mediaDevices.enumerateDevices()).find(d => d.kind === "videoinput" && /camera2 0, facing back/.test(d.label));
+      if (main && stream.getVideoTracks()[0].label !== main.label) { stream.getTracks().forEach(t => t.stop()); stream = await get({ deviceId: { exact: main.deviceId } }).catch(() => get(want)); }
+    } catch (e) { if (!stream.active) throw e; }
+    return stream;
+  },
+  /** Sharp focus, and the light and zoom buttons when the phone has them. */
+  async adjust(track) {
+    const can = track.getCapabilities ? track.getCapabilities() : {}, set = v => track.applyConstraints({ advanced: [v] }), { light, zoom } = this.tools;
+    light.hidden = !can.torch; zoom.hidden = !(can.zoom && can.zoom.max >= 1.5);
+    let on = false, near = false;
+    light.setAttribute("aria-pressed", "false"); zoom.setAttribute("aria-pressed", "false");
+    light.onclick = async () => { try { await set({ torch: !on }); on = !on; light.setAttribute("aria-pressed", String(on)); } catch { light.hidden = true; } };
+    zoom.onclick = async () => { try { await set({ zoom: near ? Math.max(1, can.zoom.min) : Math.min(2, can.zoom.max) }); near = !near; zoom.setAttribute("aria-pressed", String(near)); } catch { zoom.hidden = true; } };
+    if (can.focusMode && can.focusMode.includes("continuous")) await set({ focusMode: "continuous" }).catch(() => { /* keeps its own focus */ });
   },
   async start(onCode) {
     message("");
     if (!navigator.mediaDevices) return message("המצלמה לא זמינה כאן. אפשר להקליד את הברקוד.");
-    this.stop(); this.active = true; $("camera").hidden = false;
+    this.stop(); this.active = true; this.dress(); $("camera").hidden = false;
+    this.tools.light.hidden = this.tools.zoom.hidden = true; this.tools.tip.textContent = "מכוונים ברקוד אחד לתוך המסגרת.";
     try { this.audio ??= new AudioContext(); this.audio.resume(); } catch { /* no sound */ }  // phones allow sound only from a tap
-    const video = $("video"), want = { video: { facingMode: "environment", width: { ideal: 1280 } } };
-    const found = code => { if (!this.active) return; this.stop(); this.beep(); onCode(/^0\d{12}$/.test(code) ? code.slice(1) : code); };  // some phones add a 0 to 12-digit codes; the search tries both
+    const video = $("video"), mine = this.run;
     try {
-      const formats = "BarcodeDetector" in window ? await BarcodeDetector.getSupportedFormats() : [];
-      if (formats.includes("ean_13")) {
-        const wanted = ["ean_13", "ean_8", "upc_a", "upc_e", "code_128", "code_39"].filter(f => formats.includes(f));
-        const detector = new BarcodeDetector({ formats: wanted });
-        const stream = await navigator.mediaDevices.getUserMedia(want);
-        if (!this.active) return stream.getTracks().forEach(t => t.stop());
-        this.stream = stream; video.srcObject = stream; await video.play();
-        this.timer = setInterval(async () => { try { const c = await detector.detect(video); if (c.length) found(c[0].rawValue); } catch { /* next frame */ } }, 200);
-      } else {
-        if (!window.ZXing) await new Promise((ok, no) => document.head.append(el("script", { src: "zxing.min.js?v=0.23.0", onload: ok, onerror: no })));
-        if (!this.active) return;
-        this.reader = new ZXing.BrowserMultiFormatReader(new Map([[ZXing.DecodeHintType.POSSIBLE_FORMATS,
-          ["EAN_13", "EAN_8", "UPC_A", "UPC_E", "CODE_128", "CODE_39"].map(f => ZXing.BarcodeFormat[f])]]));
-        await this.reader.decodeFromConstraints(want, video, r => { if (r) found(r.getText()); });
-      }
+      const formats = "BarcodeDetector" in window ? await BarcodeDetector.getSupportedFormats().catch(() => []) : [];
+      let detector = formats.includes("ean_13") ? new BarcodeDetector({ formats: ["ean_13", "ean_8", "upc_a", "upc_e", "code_128", "code_39", "code_93", "itf", "codabar"].filter(f => formats.includes(f)) }) : null;
+      if (!detector) await this.zxing();
+      const stream = await this.open({ facingMode: "environment" });
+      if (mine !== this.run) return stream.getTracks().forEach(t => t.stop());
+      this.stream = stream; video.srcObject = stream; await video.play();
+      if (mine !== this.run) return;
+      this.adjust(stream.getVideoTracks()[0]).catch(() => { /* plain camera */ });
+      const began = Date.now(); let turn = 0, broken = 0, helped = false;
+      const look = async () => {
+        if (mine !== this.run) return;
+        const late = Date.now() - began > 4000; let r;
+        if (late && !helped) { helped = true; this.tools.tip.textContent = "עוד לא נקרא? כדאי להתרחק או להתקרב לאט, להפעיל הגדלה או פנס, או להקליד את הברקוד."; this.zxing().catch(() => { /* only an extra reader */ }); }
+        if (video.readyState >= 2 && video.videoWidth) {
+          if (detector) try { r = await this.native(detector, video, turn); broken = 0; } catch { if (++broken > 9) { detector = null; this.zxing().catch(() => { /* typing still works */ }); } }
+          if (mine !== this.run) return;
+          if (!r && window.ZXing && (!detector || late)) r = this.byZxing(video, turn);
+          turn++;
+        }
+        if (r && this.sure(r.code, r.format)) { this.stop(); this.beep(); return onCode(/^0\d{12}$/.test(r.code) ? r.code.slice(1) : r.code); }  // some phones add a 0 to 12-digit codes; the search tries both
+        this.timer = setTimeout(look, 90);
+      };
+      look();
     } catch (e) {
+      if (mine !== this.run) return;
       this.stop();
       message(e && e.name === "NotAllowedError" ? "צריך לאשר לדף להשתמש במצלמה." : "הסריקה לא עובדת בטלפון הזה. אפשר להקליד את הברקוד.");
     }

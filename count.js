@@ -28,19 +28,20 @@ function sum() {
 /** The item list, kept while the page is open, so items are recognised without a connection. */
 let names = new Map();
 async function loadNames() { try { names = new Map(await rpc("count_names")); } catch { /* next time */ } }
-const known = code => [code, code.replace(/^0+/, ""), "0" + code, "00" + code].find(b => names.has(b));
+const known = code => sameCode(code).find(b => names.has(b));
+scanner.known = code => names.size ? Boolean(known(code)) : null;
 
 async function open(barcode) {
   message("");
   let data;
-  try { data = await rpc("count_find", { p_barcode: barcode }); }
+  try { data = await rpc("count_find", { p_barcode: known(barcode) || barcode }); }
   catch (e) {
     const b = e.status === 0 ? known(barcode) : undefined;
     if (!b) return explain(e);
     data = { barcode: b, name: names.get(b), counted: null, seen: null };
     message("אין קליטה. אפשר להמשיך לספור, וזה יישלח לבד כשתחזור.");
   }
-  if (data.error) { message(`מוצר לא נמצא. הברקוד: ${barcode}. אפשר לסרוק שוב, או להקליד למטה את שם המוצר.`); return scrollTo(0, 0); }
+  if (data.error) { message(`הברקוד לא נמצא: ${barcode}. אפשר לסרוק שוב, או להקליד למטה ברקוד או שם מוצר.`); return scrollTo(0, 0); }
   $("qty").value = ""; fill(data); $("qty").focus({ preventScroll: true }); $("item").scrollIntoView();
 }
 
@@ -118,7 +119,7 @@ $("typeForm").onsubmit = async e => {
   e.preventDefault(); scanner.stop(); message("");
   const text = $("text").value.trim();
   if (!text) return;
-  if (/^\d+$/.test(text)) return open(text);
+  if (/^\d+$/.test(text) || known(text)) return open(text);  // some barcodes have letters
   try {
     const items = await rpc("count_search", { p_text: text });
     $("results").replaceChildren(...items.map(i => el("button", { type: "button", className: "wide second", textContent: i.name, onclick: () => open(i.barcode) })));
