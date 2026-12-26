@@ -16,7 +16,7 @@ function dress() {
 $("to").append(...Object.entries(PLACES).map(([name, sub]) => el("label", {}, el("input", { type: "radio", name: "to", value: name }), el("span", {}, el("b", { textContent: name }), el("small", { textContent: sub })))));
 const whereTo = () => document.querySelector("input[name=to]:checked")?.value || "";
 
-function home() { item = null; $("me").textContent = who; $("text").value = ""; $("results").textContent = ""; show("find"); drawWaiting(); manager ? taken() : todo(); if (!names.size) loadNames(); }
+function home() { item = null; again = null; $("me").textContent = who; $("text").value = ""; $("results").textContent = ""; show("find"); drawWaiting(); manager ? taken() : todo(); if (!names.size) loadNames(); }
 
 function fill(data) {
   item = data;
@@ -35,16 +35,24 @@ function sum() {
   if (!$("total").hidden) $("total").textContent = `ביחד: ${Number(item.counted)} + ${Number(add)} = ${Number((Number(item.counted) + Number(add)).toFixed(3))}`;
 }
 
+/** Phones that signed in before have a code, so wrong passwords typed elsewhere do not stop them. */
+const devices = () => { try { return JSON.parse(memory.get("devices") || "{}"); } catch { return {}; } }, sameName = n => n.trim().replace(/\s+/g, " ").toLowerCase();
+
 /** The item list, kept while the page is open, so items are recognised without a connection. */
 let names = new Map();
 async function loadNames() { try { names = new Map(await rpc("count_names")); } catch { /* next time */ } }
 const known = code => sameCode(code).find(b => names.has(b));
 scanner.known = code => names.size ? Boolean(known(code)) : null;
 
-async function open(barcode) {
-  message("");
+async function open(barcode, exact) {
+  message(""); again = null;
+  const same = exact ? [] : twins(barcode, b => names.has(b));
+  if (same.length > 1) {
+    home(); $("results").replaceChildren(...same.map(b => el("button", { type: "button", className: "wide second", textContent: `${names.get(b)} · ${b}`, onclick: () => open(b, true) })));
+    message("יש כמה מוצרים עם הברקוד הזה. לבחור למטה את מה שמחזיקים ביד."); return $("results").scrollIntoView({ block: "center" });
+  }
   let data;
-  try { data = await rpc(manager ? "take_find" : "count_find", { p_barcode: known(barcode) || barcode }); if (manager) data.counted = null; }
+  try { data = await rpc(manager ? "take_find" : "count_find", { p_barcode: exact ? barcode : known(barcode) || barcode }); if (manager) data.counted = null; }
   catch (e) {
     const b = e.status === 0 ? known(barcode) : undefined;
     if (!b) return explain(e);
@@ -57,47 +65,79 @@ async function open(barcode) {
 
 // ---- saving ----
 // Every save is first written on the phone, with its own code, and removed when the server has it. The code makes sure it is never counted twice.
+// One the server refused stays in the list with the reason, until it is recorded again or taken off the list by hand.
 const waiting = () => { try { return JSON.parse(memory.get("waiting") || "[]"); } catch { return []; } };
-const drop = uid => memory.set("waiting", (l => l.length ? JSON.stringify(l) : "")(waiting().filter(e => e.uid !== uid)));
-const mine = () => waiting().filter(e => e.who === who && Boolean(e.take) === manager);
+const store = l => memory.set("waiting", l.length ? JSON.stringify(l) : "");
+const drop = uid => store(waiting().filter(e => e.uid !== uid));
+const refuse = (uid, problem) => store(waiting().map(e => e.uid === uid ? { ...e, problem } : e));
+const REASONS = { old: "נרשם לפני יותר מיומיים, או לפני שהספירה הנוכחית התחילה.", not_found: "הברקוד לא נמצא בקטלוג.", bad_input: "הכמות או המקום לא תקינים." };
+const sameRole = e => Boolean(e.take) === manager;
+const mine = () => waiting().filter(e => e.who === who && sameRole(e) && !e.problem);
 const send = (e, seen) => e.take ? rpc("take_put", { p_uid: e.uid, p_barcode: e.barcode, p_qty: e.qty, p_place: e.place, p_age: (Date.now() - e.at) / 1000 }) : rpc("count_put", { p_uid: e.uid, p_barcode: e.barcode, p_qty: e.qty, p_place: e.place, p_seen: seen, p_age: (Date.now() - e.at) / 1000 });
-function drawWaiting() { const n = mine().length; $("waiting").hidden = !n; $("waiting").textContent = n ? `${n === 1 ? "רישום אחד מחכה" : `${n} רישומים מחכים`} בטלפון לקליטה. לא לסגור את הדף עד שיישלחו.` : ""; }
 
+/** Everything that waits on this phone: what will be sent, and what cannot be sent now and why. */
+function drawWaiting() {
+  const all = waiting(), n = mine().length, open = Boolean($("waiting").querySelector("details[open]")); $("waiting").hidden = !all.length; if (!all.length) return $("waiting").replaceChildren();
+  const stuck = all.length - n, text = [n ? `${n === 1 ? "רישום אחד מחכה" : `${n} רישומים מחכים`} בטלפון לקליטה. לא לסגור את הדף עד שיישלחו.` : "", stuck ? `${stuck === 1 ? "רישום אחד לא נשלח" : `${stuck} רישומים לא נשלחו`} וצריך לטפל בזה.` : ""].filter(Boolean).join(" ");
+  const why = e => e.who !== who ? `נרשם בכניסה של ${e.who}. יישלח אחרי כניסה בשם הזה.` : !sameRole(e) ? "נרשם בתפקיד אחר, ולכן לא יישלח מכאן. להראות למנהל החנות." : e.problem ? `לא התקבל. ${REASONS[e.problem] || "השרת לא קיבל את הרישום."}` : "יישלח לבד כשתהיה קליטה.";
+  const when = t => { const d = new Date(t), two = v => String(v).padStart(2, "0"); return `${two(d.getDate())}.${two(d.getMonth() + 1)} ${two(d.getHours())}:${two(d.getMinutes())}`; };
+  $("waiting").replaceChildren(el("div", { textContent: text }), el("details", { open }, el("summary", { textContent: "לראות מה מחכה" }), ...all.map(e => {
+    const row = el("div", { className: "item" }, el("div", { className: "name", textContent: `${e.name}: ${e.qty}` }), el("div", { className: "muted", textContent: [e.take ? `נלקח: ${e.place}` : e.place, when(e.at), e.barcode].filter(Boolean).join(" · ") }), el("div", { textContent: why(e) }));
+    if (e.who === who && sameRole(e) && e.problem) row.append(el("button", { type: "button", className: "second small", textContent: "לרשום שוב", onclick: () => redo(e) }));
+    if (e.who === who && (e.problem || !sameRole(e))) row.append(el("button", { type: "button", className: "second small", textContent: "להסיר מהרשימה", onclick() { if (confirm(`להסיר את הרישום?\n${e.name}, ${e.qty}\nהוא לא יישלח.`)) { drop(e.uid); drawWaiting(); } } }));
+    return row; })));
+}
+/** Opens the item of a refused entry with its quantity. The entry leaves the list when the new one is saved. */
+async function redo(e) { await open(e.barcode, true); if (item) { again = e.uid; $("qty").value = e.qty; sum(); } }
+
+let saving = null, again = null;  // the item that is being sent now; the refused entry that is recorded again
 async function save() {
-  if (busy || !item || !$("qtyForm").reportValidity()) return;
+  if (!item) return;
+  if (busy && saving === item) return message("שומר, רק רגע...", true);
+  if (!$("qtyForm").reportValidity()) return;
   if (manager && !(Number($("qty").value) > 0)) return message("צריך לרשום כמה נלקח.");
   if (manager && !whereTo()) return message("צריך לבחור לאן נלקח.");
-  busy = true;
-  const e = { uid: newCode(), who, barcode: item.barcode, name: item.name, qty: Number($("qty").value), place: manager ? whereTo() : $("place").value, take: manager, at: Date.now() }, seen = item.seen;
-  memory.set("waiting", JSON.stringify([...waiting(), e]));
-  const stored = waiting().some(x => x.uid === e.uid);
+  const from = item, here = () => item === from, e = { uid: newCode(), who, barcode: item.barcode, name: item.name, qty: Number($("qty").value), place: manager ? whereTo() : $("place").value, take: manager, at: Date.now() }, seen = item.seen, old = again;
+  store([...waiting(), e]);
+  const stored = waiting().some(x => x.uid === e.uid), saved = () => { if (old) drop(old); $("done").textContent = ++done; };
+  if (busy) {  // an earlier one is still on its way
+    if (!stored) return message("הרישום הקודם עוד נשלח. ללחוץ שוב בעוד רגע.");
+    saved(); message(`נשמר בטלפון: ${e.name}, ${e.qty}. יישלח מיד אחרי הרישום הקודם.`, true); return home();
+  }
+  busy = true; saving = from; message("שומר...", true);
   try {
     const data = await send(e, seen); drop(e.uid);
-    if (data.error === "changed") { fill(data); message("המוצר נספר עכשיו גם בטלפון אחר. אם זה מקום אחר, ללחוץ שוב כדי להוסיף."); }
-    else if (data.error) message("לא נשמר. כדאי לבדוק את הכמות ולנסות שוב.");
-    else if (e.take) { $("done").textContent = ++done; message(`נרשם: ${data.name}, ${e.qty}, ${e.place}`, true); home(); scrollTo(0, 0); }
-    else { $("done").textContent = ++done; message(`נשמר: ${data.name}, סה״כ ${Number(data.counted)}`, true); home(); }
+    if (data.error === "changed") { if (here()) fill(data); message(`${e.name} נספר עכשיו גם בטלפון אחר, ולא נשמר מכאן. אם זה מקום אחר, ${here() ? "ללחוץ שוב כדי להוסיף" : "לסרוק ולרשום שוב"}.`); }
+    else if (data.error) message(`לא נשמר: ${e.name}, ${e.qty}. ${REASONS[data.error] || "כדאי לנסות שוב."}`);
+    else { saved(); message(e.take ? `נרשם: ${data.name}, ${e.qty}, ${e.place}` : `נשמר: ${data.name}, סה״כ ${Number(data.counted)}`, true); if (here()) { home(); if (e.take) scrollTo(0, 0); } }
   } catch (err) {
     const signedOut = err.status === 401 || err.status === 403, refused = err.status >= 400 && err.status < 500 && !signedOut;
-    if (stored && signedOut) explain(err);  // kept on the phone, sent after the next sign-in
-    else if (stored && !refused) { $("done").textContent = ++done; message(`אין קליטה. נשמר בטלפון: ${e.name}, ${e.qty}. יישלח לבד.`, true); home(); }
+    if (stored && signedOut) { if (old) drop(old); explain(err); }  // kept on the phone, sent after the next sign-in
+    else if (stored && !refused) { saved(); message(`אין קליטה. נשמר בטלפון: ${e.name}, ${e.qty}. יישלח לבד.`, true); if (here()) home(); }
     else { drop(e.uid); explain(err); if (!err.status) message("אין חיבור, ולא נשמר. כדאי לנסות שוב."); }
   }
-  busy = false; drawWaiting();
+  busy = false; saving = null; drawWaiting();
+  if (mine().length && $("msg").className === "good") flush(true);
 }
 
-/** Sends what waited on this phone for the signed-in worker. */
-async function flush() {
+/** Sends what waited on this phone for the signed-in worker. One that is refused does not hold back the others. */
+async function flush(quiet) {
   if (busy || !token || !mine().length) return;
-  busy = true; let sent = 0; const failed = [];
-  try {
-    for (const e of mine()) { const r = await send(e, null); drop(e.uid); r.error ? failed.push(e.name) : sent++; }
-  } catch (err) { if (err.status === 401 || err.status === 403) explain(err); }
+  busy = true; let sent = 0; const failed = [], me = token;
+  for (const e of mine()) {
+    if (token !== me) break;
+    try { const r = await send(e, null); if (r.error) { refuse(e.uid, r.error); failed.push(e.name); } else { drop(e.uid); sent++; } }
+    catch (err) {
+      if (err.status === 401 || err.status === 403) { explain(err); break; }
+      if (!(err.status >= 400 && err.status < 500) || err.status === 408 || err.status === 429) break;  // no connection, or the server is busy: later
+      refuse(e.uid, "refused"); failed.push(e.name);
+    }
+  }
   busy = false; drawWaiting();
-  if (failed.length) message(`לא התקבלו, צריך לרשום שוב: ${failed.join(", ")}`);
-  else if (sent && token) { message(sent === 1 ? "הרישום שחיכה נשלח." : `${sent} רישומים שחיכו נשלחו.`, true); manager ? taken() : todo(); }
+  if (failed.length) message(`לא התקבלו: ${failed.join(", ")}. הם שמורים ברשימה למעלה.`);
+  else if (sent && token) { if (quiet !== true) message(sent === 1 ? "הרישום שחיכה נשלח." : `${sent} רישומים שחיכו נשלחו.`, true); manager ? taken() : todo(); }
 }
-addEventListener("online", flush); setInterval(flush, 15000);
+addEventListener("online", () => flush()); setInterval(() => flush(), 15000);
 
 /** Progress, and items the owner asked to count again. */
 async function todo() {
@@ -105,7 +145,7 @@ async function todo() {
     const t = await rpc("count_todo"), p = t.total ? t.counted / t.total * 100 : 0;
     $("bar").value = p; $("progress").textContent = `${t.counted.toLocaleString("he-IL")} מתוך ${t.total.toLocaleString("he-IL")} מוצרים נספרו`; $("progressBox").hidden = false;
     $("again").hidden = !t.recount.length;
-    $("againList").replaceChildren(...t.recount.map(i => el("button", { type: "button", className: "wide second", textContent: i.name, onclick: () => open(i.barcode) })));
+    $("againList").replaceChildren(...t.recount.map(i => el("button", { type: "button", className: "wide second", textContent: i.name, onclick: () => open(i.barcode, true) })));
   } catch (e) { if (e.status === 401 || e.status === 403) explain(e); }
 }
 
@@ -127,9 +167,10 @@ $("qtyForm").onsubmit = e => { e.preventDefault(); save(); };
 $("whoForm").onsubmit = async e => {
   e.preventDefault(); message("");
   try {
-    const r = await request("/rest/v1/rpc/worker_login", { p_username: $("whoName").value, p_password: $("password").value });
+    const r = await request("/rest/v1/rpc/worker_login", { p_username: $("whoName").value, p_password: $("password").value, p_device: devices()[sameName($("whoName").value)] || null });
     const errors = { bad_login: "שם המשתמש או הסיסמה לא נכונים.", locked: "הכניסה שלך נעולה כרגע.", wait: "היו יותר מדי ניסיונות. אפשר לנסות שוב בעוד 5 דקות." };
     if (r.error) return message(errors[r.error]);
+    if (r.device) memory.set("devices", JSON.stringify({ ...devices(), [sameName(r.username)]: r.device }));
     token = r.token; who = r.username; manager = Boolean(r.manager); session.set("countManager", manager ? "yes" : ""); dress(); session.set("countToken", token); session.set("countWho", who); session.set("used", String(Date.now())); $("password").value = ""; home(); flush();
   } catch (err) { message(err.message); }
 };
@@ -143,15 +184,15 @@ $("typeForm").onsubmit = async e => {
   if (/^\d+$/.test(text) || known(text)) return open(text);  // some barcodes have letters
   try {
     const items = await rpc("count_search", { p_text: text });
-    $("results").replaceChildren(...items.map(i => el("button", { type: "button", className: "wide second", textContent: i.name, onclick: () => open(i.barcode) })));
+    $("results").replaceChildren(...items.map(i => el("button", { type: "button", className: "wide second", textContent: i.name, onclick: () => open(i.barcode, true) })));
     if (!items.length) message("לא נמצא מוצר בשם הזה.");
   } catch (err) {
     if (err.status !== 0 || !names.size) return explain(err);
     const words = text.toLowerCase().split(/\s+/), found = [...names].filter(([, n]) => words.every(x => n.toLowerCase().includes(x))).slice(0, 25);
-    $("results").replaceChildren(...found.map(([b, n]) => el("button", { type: "button", className: "wide second", textContent: n, onclick: () => open(b) })));
+    $("results").replaceChildren(...found.map(([b, n]) => el("button", { type: "button", className: "wide second", textContent: n, onclick: () => open(b, true) })));
     message(found.length ? "אין קליטה. מחפש ברשימה ששמורה בטלפון." : "אין קליטה, ולא נמצא מוצר בשם הזה.");
   }
 };
 memory.set("countToken", ""); memory.set("countWho", "");  // older versions kept the sign-in after closing
 dress();
-if (expired()) signOut("צריך להיכנס שוב."); else if (token) home(); else show("who");
+if (expired()) signOut("צריך להיכנס שוב."); else if (token) home(); else { show("who"); if (waiting().length) message("יש רישומים שעוד לא נשלחו. צריך להיכנס כשיש קליטה."); }

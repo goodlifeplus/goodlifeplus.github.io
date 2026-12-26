@@ -23,17 +23,23 @@ function autoSignOut(signedIn, leave, awayMinutes) {
 
 function message(text, good) { const m = $("msg"); m.textContent = text; m.className = good ? "good" : "bad"; m.hidden = !text; }
 
+/** One call that never waits forever: no answer in 20 seconds is the same as no connection (.status 0). */
+async function timed(url, options) {
+  const stop = new AbortController(), timer = setTimeout(() => stop.abort(), CONFIG.timeout || 20000);
+  try {
+    const r = await fetch(url, { ...options, signal: stop.signal });
+    return { ok: r.ok, status: r.status, data: await r.json().catch(e => { if (stop.signal.aborted) throw e; return null; }) };
+  } catch { throw Object.assign(new Error(stop.signal.aborted ? "השרת לא ענה בזמן. כדאי לנסות שוב." : "אין חיבור לאינטרנט. כדאי לנסות שוב."), { status: 0 }); }
+  finally { clearTimeout(timer); }
+}
+
 /** Calls the server. Throws an Error with .status (0 = no connection). */
 async function request(path, body, token) {
-  let r;
-  try {
-    const headers = { apikey: CONFIG.key, "Content-Type": "application/json" };
-    if (token) headers.Authorization = "Bearer " + token;
-    r = await fetch(CONFIG.url + path, { method: "POST", headers, body: JSON.stringify(body) });
-  } catch { throw Object.assign(new Error("אין חיבור לאינטרנט. כדאי לנסות שוב."), { status: 0 }); }
-  const data = await r.json().catch(() => null);
-  if (!r.ok) throw Object.assign(new Error("הייתה תקלה. כדאי לנסות שוב."), { status: r.status, data });
-  return data;
+  const headers = { apikey: CONFIG.key, "Content-Type": "application/json" };
+  if (token) headers.Authorization = "Bearer " + token;
+  const r = await timed(CONFIG.url + path, { method: "POST", headers, body: JSON.stringify(body) });
+  if (!r.ok) throw Object.assign(new Error("הייתה תקלה. כדאי לנסות שוב."), { status: r.status, data: r.data });
+  return r.data;
 }
 
 /** Is the last digit of an EAN or UPC code right? */
@@ -44,6 +50,9 @@ function sameCode(code) {
   if (/^\d{13}$/.test(c) && checkOk(c) && !checkOk(c.slice(0, 12))) all.push(c.slice(0, 12));
   return [...new Set(all)].filter(b => b && b !== "0;" && b !== ";");
 }
+
+/** Catalog barcodes that look the same when printed: the scanner cannot tell 0788... from 788..., so a person has to choose. */
+const twins = (code, has) => { const c = code.trim().replace(/^0+/, ""); return /^\d{6,}$/.test(c) ? [c, "0" + c, "00" + c].filter(has) : []; };
 
 /** Barcode scanning with the phone camera. Uses the phone's own reader, and zxing where there is none (iPhone) or when it finds nothing. */
 const scanner = {
@@ -171,7 +180,7 @@ const scanner = {
 const newCode = () => crypto.randomUUID ? crypto.randomUUID() : "10000000-1000-4000-8000-100000000000".replace(/[018]/g, c => (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16));
 
 /** Where goods go when they are taken out of the store. */
-const PLACES = { "משרד": "לשימוש במשרד", "מחסן": "עבר למחסן", "חנות": "לשימוש בחנות עצמה", "פגום": "מקולקל או שבור", "בית": "לשימוש עצמי" };
+const PLACES = { "משרד": "לשימוש במשרד", "מחסן": "עבר למחסן", "חנות": "לשימוש בחנות עצמה", "פגום": "מקולקל או שבור", "בית": "לשימוש עצמי", "מסעדות": "יצא למסעדות" };
 
 // ---- home screen app ----
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).catch(() => { /* works without it */ });
