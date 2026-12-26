@@ -137,10 +137,11 @@ const scanner = {
     zoom.onclick = async () => { try { await set({ zoom: near ? Math.max(1, can.zoom.min) : Math.min(2, can.zoom.max) }); near = !near; zoom.setAttribute("aria-pressed", String(near)); } catch { zoom.hidden = true; } };
     if (can.focusMode && can.focusMode.includes("continuous")) await set({ focusMode: "continuous" }).catch(() => { /* keeps its own focus */ });
   },
-  async start(onCode) {
+  /** many: the camera stays open for one item after another. The same item counts again only after it left the picture for 2 seconds. */
+  async start(onCode, many = false) {
     message("");
     if (!navigator.mediaDevices) return message("המצלמה לא זמינה כאן. אפשר להקליד את הברקוד.");
-    this.stop(); this.active = true; this.dress(); $("camera").hidden = false;
+    this.stop(); this.active = true; this.dress(); let held = "", seen = 0, got = 0; const bare = c => c.replace(/^0+/, ""); $("camera").hidden = false;
     this.tools.light.hidden = this.tools.zoom.hidden = true; this.tools.tip.textContent = "מכוונים ברקוד אחד לתוך המסגרת.";
     try { this.audio ??= new AudioContext(); this.audio.resume(); } catch { /* no sound */ }  // phones allow sound only from a tap
     const video = $("video"), mine = this.run;
@@ -157,14 +158,16 @@ const scanner = {
       const look = async () => {
         if (mine !== this.run) return;
         const late = Date.now() - began > 4000; let r;
-        if (late && !helped) { helped = true; this.tools.tip.textContent = "עוד לא נקרא? כדאי להתרחק או להתקרב לאט, להפעיל הגדלה או פנס, או להקליד את הברקוד."; this.zxing().catch(() => { /* only an extra reader */ }); }
+        if (late && !helped && !held) { helped = true; this.tools.tip.textContent = "עוד לא נקרא? כדאי להתרחק או להתקרב לאט, להפעיל הגדלה או פנס, או להקליד את הברקוד."; this.zxing().catch(() => { /* only an extra reader */ }); }
         if (video.readyState >= 2 && video.videoWidth) {
           if (detector) try { r = await this.native(detector, video, turn); broken = 0; } catch { if (++broken > 9) { detector = null; this.zxing().catch(() => { /* typing still works */ }); } }
           if (mine !== this.run) return;
           if (!r && window.ZXing && (!detector || late)) r = this.byZxing(video, turn);
           turn++;
         }
-        if (r && this.sure(r.code, r.format)) { this.stop(); this.beep(); return onCode(/^0\d{12}$/.test(r.code) ? r.code.slice(1) : r.code); }  // some phones add a 0 to 12-digit codes; the search tries both
+        if (many) { if (r && bare(r.code) === held) { seen = Date.now(); r = undefined; if (seen - got > 1500) this.tools.tip.textContent = "המוצר הזה כבר ברשימה. לעוד אחד: להרחיק את הברקוד לשתי שניות ולסרוק שוב, או ללחוץ על +."; } else if (!r && Date.now() - seen > 2000) held = ""; }
+        if (many && r && this.sure(r.code, r.format)) { held = bare(r.code); seen = got = Date.now(); this.tools.tip.textContent = "נסרק. אפשר לעבור למוצר הבא."; this.last = ""; this.times = 0; this.beep(); onCode(/^0\d{12}$/.test(r.code) ? r.code.slice(1) : r.code); }
+        else if (!many && r && this.sure(r.code, r.format)) { this.stop(); this.beep(); return onCode(/^0\d{12}$/.test(r.code) ? r.code.slice(1) : r.code); }  // some phones add a 0 to 12-digit codes; the search tries both
         this.timer = setTimeout(look, 90);
       };
       look();

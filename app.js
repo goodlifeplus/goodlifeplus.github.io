@@ -7,7 +7,7 @@ const iso = d => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOStri
 const shift = (day, n) => { const d = new Date(day + "T12:00:00"); d.setDate(d.getDate() + n); return iso(d); };
 const short = day => `${day.slice(8, 10)}.${day.slice(5, 7)}`;
 const WEEKDAYS = ["ראשון", "שני", "שלישי", "רביעי", "חמישי", "שישי", "שבת"];
-const TITLES = { today: "מכירות", receipts: "קבלות", items: "מוצרים", order: "הזמנות", unsold: "מוצרים תקועים", costs: "עלויות לבדיקה", stock: "מלאי", workers: "צוות", taken: "נלקח מהחנות", count: "ספירת מלאי", log: "תנועות מלאי", more: "עוד" };
+const TITLES = { basket: "סל", today: "מכירות", receipts: "קבלות", items: "מוצרים", order: "הזמנות", unsold: "מוצרים תקועים", costs: "עלויות לבדיקה", stock: "מלאי", workers: "צוות", taken: "נלקח מהחנות", count: "ספירת מלאי", log: "תנועות מלאי", more: "עוד" };
 const HISTORY = "2026-11-23", VAT = 1.18, MARKUP = 1.3;  // first day of saved sales; prices include VAT, costs do not; the cost of the general department is estimated as price before VAT / MARKUP
 let grouped = false, orderFrom = null; const orderQty = new Map();  // typed order quantities by barcode
 const daily = t => t === "today" || t === "receipts";  // screens that show one day
@@ -417,10 +417,10 @@ async function draw(keepMessage, silent) {
   if (!silent) { scanner.stop(); if (!keepMessage) message(""); }
   $("title").textContent = TITLES[tab];
   for (const b of $("nav").children) b.dataset.tab === (["unsold", "workers", "taken", "log", "count", "costs"].includes(tab) ? "more" : tab === "receipts" ? "today" : tab) ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current");
-  $("range").hidden = ["stock", "workers", "log", "more", "order", "unsold", "count", "costs"].includes(tab) || (tab === "items" && Boolean(searchWords())); $("moreTools").hidden = tab !== "more"; $("range").classList.toggle("one", daily(tab)); $("workerTools").hidden = tab !== "workers"; $("toBox").hidden = daily(tab); $("fromText").textContent = daily(tab) ? `יום ${weekday($("from").value)}` : "מתאריך"; $("stockTools").hidden = tab !== "stock";
+  $("range").hidden = ["basket", "stock", "workers", "log", "more", "order", "unsold", "count", "costs"].includes(tab) || (tab === "items" && Boolean(searchWords())); $("moreTools").hidden = tab !== "more"; $("range").classList.toggle("one", daily(tab)); $("workerTools").hidden = tab !== "workers"; $("toBox").hidden = daily(tab); $("fromText").textContent = daily(tab) ? `יום ${weekday($("from").value)}` : "מתאריך"; $("stockTools").hidden = tab !== "stock";
   $("range").querySelectorAll("[data-days]").forEach(b => { b.hidden = daily(tab) && b.dataset.days !== "1"; });
   $("prev").hidden = $("next").hidden = !daily(tab); $("next").disabled = $("from").value >= iso(new Date());
-  $("itemTools").hidden = tab !== "items"; $("sortBox").hidden = tab !== "items" || hidden || grouped || Boolean(searchWords()); $("groups").hidden = Boolean(searchWords());
+  $("basketTools").hidden = tab !== "basket"; $("itemTools").hidden = tab !== "items"; $("sortBox").hidden = tab !== "items" || hidden || grouped || Boolean(searchWords()); $("groups").hidden = Boolean(searchWords());
   $("filters").hidden = !["unsold", "stock", "order"].includes(tab); $("supplierBox").hidden = tab === "order"; $("stateBox").hidden = tab !== "stock"; $("unsoldBox").hidden = tab !== "unsold"; $("targetBox").hidden = tab !== "order";
   if (!silent) $("view").replaceChildren(el("p", { className: "muted", textContent: "טוען..." }));
   try {
