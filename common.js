@@ -167,6 +167,12 @@ const scanner = {
   },
 };
 
+/** A code for one save, so the server can tell when it gets the same one twice. */
+const newCode = () => crypto.randomUUID ? crypto.randomUUID() : "10000000-1000-4000-8000-100000000000".replace(/[018]/g, c => (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16));
+
+/** Where goods go when they are taken out of the store. */
+const PLACES = { "משרד": "לשימוש במשרד", "מחסן": "עבר למחסן", "חנות": "לשימוש בחנות עצמה", "פגום": "מקולקל או שבור", "בית": "לשימוש עצמי" };
+
 // ---- home screen app ----
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).catch(() => { /* works without it */ });
 let installPrompt = null;

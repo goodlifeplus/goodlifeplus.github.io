@@ -7,7 +7,7 @@ const iso = d => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOStri
 const shift = (day, n) => { const d = new Date(day + "T12:00:00"); d.setDate(d.getDate() + n); return iso(d); };
 const short = day => `${day.slice(8, 10)}.${day.slice(5, 7)}`;
 const WEEKDAYS = ["ראשון", "שני", "שלישי", "רביעי", "חמישי", "שישי", "שבת"];
-const TITLES = { today: "מכירות", receipts: "קבלות", items: "מוצרים", order: "הזמנות", unsold: "מוצרים תקועים", costs: "עלויות לבדיקה", stock: "מלאי", workers: "עובדות", count: "ספירת מלאי", log: "תנועות מלאי", more: "עוד" };
+const TITLES = { today: "מכירות", receipts: "קבלות", items: "מוצרים", order: "הזמנות", unsold: "מוצרים תקועים", costs: "עלויות לבדיקה", stock: "מלאי", workers: "צוות", taken: "נלקח מהחנות", count: "ספירת מלאי", log: "תנועות מלאי", more: "עוד" };
 const HISTORY = "2026-11-23", VAT = 1.18, MARKUP = 1.3;  // first day of saved sales; prices include VAT, costs do not; the cost of the general department is estimated as price before VAT / MARKUP
 let grouped = false, orderFrom = null; const orderQty = new Map();  // typed order quantities by barcode
 const daily = t => t === "today" || t === "receipts";  // screens that show one day
@@ -257,7 +257,7 @@ const screens = {
     if (rows.some(r => r.stock < 0)) out.push(note("יש מוצרים עם מלאי במינוס. כדאי לספור אותם שוב."));
     const keep = { out: r => r.stock <= 0, low: r => r.stock > 0 && runningOut(r), minus: r => r.stock < 0 }[$("state").value];
     if (keep) rows = rows.filter(keep);
-    out.push(rows.length ? list(rows, r => { const row = entry(r.name, `${r.barcode} · ${r.supplier}`, [["במלאי", plain.format(r.stock)], ["שווי", r.cost > 0 ? money(Math.max(r.stock, 0) * r.cost) : "אין עלות"], ...(r.stock > 0 && r.daily > 0 ? [["מספיק ל:", daysLeft(r)]] : []), ["נספר", plain.format(r.counted)], ["הגיע", plain.format(r.received)], ["נמכר", plain.format(r.sold + r.back)], ...(r.back ? [["זיכוי, חזר למלאי", plain.format(r.back)]] : []), ["ספירה", `${short(r.counted_at)} ${r.who}`]]);
+    out.push(rows.length ? list(rows, r => { const row = entry(r.name, `${r.barcode} · ${r.supplier}`, [["במלאי", plain.format(r.stock)], ["שווי", r.cost > 0 ? money(Math.max(r.stock, 0) * r.cost) : "אין עלות"], ...(r.stock > 0 && r.daily > 0 ? [["מספיק ל:", daysLeft(r)]] : []), ["נספר", plain.format(r.counted)], ["הגיע", plain.format(r.received)], ["נמכר", plain.format(r.sold + r.back)], ...(r.taken > 0 ? [["נלקח", plain.format(r.taken)]] : []), ...(r.back ? [["זיכוי, חזר למלאי", plain.format(r.back)]] : []), ["ספירה", `${short(r.counted_at)} ${r.who}`]]);
       if (r.stock <= 0 || runningOut(r)) row.querySelector(".name").append(" ", el("span", { className: "pill " + (r.stock <= 0 ? "out" : "low"), textContent: r.stock <= 0 ? "אזל" : "עומד להיגמר" })); return withMin(row, r); }) : note("אין מוצרים כאלה."));
     return out;
   },
@@ -305,27 +305,46 @@ const screens = {
   },
   async workers() {
     const workers = await rpc("workers");
-    if (!workers.length) return [note("עוד אין עובדות. מוסיפים למעלה שם משתמש וסיסמה, ושולחים לעובדת את הקישור.")];
+    if (!workers.length) return [note("עוד אין צוות. מוסיפים למעלה שם משתמש, סיסמה ותפקיד, ושולחים את הקישור.")];
     const act = (text, second, run) => el("button", { type: "button", className: second ? "second" : "", textContent: text, onclick: async e => { e.target.disabled = true; try { await run(); } catch (err) { if (!err.quiet) message(err.message); } e.target.disabled = false; } });
     const lock = (id, active) => async () => { await rpc("worker_active", { p_id: id, p_active: active }); message(active ? "הכניסה נפתחה." : "הכניסה ננעלה.", true); draw(true); };
-    const box = card(el("h2", { textContent: "כניסה לספירה" }), el("div", { className: "row" }, act("לנעול את כולן", false, lock(null, false)), act("לפתוח לכולן", true, lock(null, true))));
+    const box = card(el("h2", { textContent: "כניסה לצוות" }), el("div", { className: "row" }, act("לנעול את כל הצוות", false, lock(null, false)), act("לפתוח לכל הצוות", true, lock(null, true))));
     for (const w of workers) {
       const form = el("form", { className: "row", hidden: true, style: "margin-top:8px" }, el("input", { minLength: 6, maxLength: 72, required: true, autocomplete: "off", dir: "ltr", ariaLabel: "סיסמה חדשה", placeholder: "סיסמה חדשה" }), el("button", { textContent: "שמירה" }));
       form.onsubmit = async e => { e.preventDefault(); try { const r = await rpc("worker_password", { p_id: w.id, p_password: form.firstChild.value }); if (r.error) return message("הסיסמה צריכה להיות באורך 6 תווים לפחות."); message(`הסיסמה של ${w.username} הוחלפה.`, true); draw(true); } catch (err) { if (!err.quiet) message(err.message); } };
       box.append(el("div", { className: "item" }, el("div", { className: "name", textContent: w.username }),
-        facts([["מצב", w.active ? "פתוחה" : "נעולה"], ["ספירות", plain.format(w.counts)], ...(w.last_at ? [["אחרונה", `${short(w.last_at)} ${w.last_at.slice(11, 16)}`]] : [])]),
-        el("div", { className: "row", style: "margin-top:8px" }, act(w.active ? "לנעול" : "לפתוח", !w.active, lock(w.id, !w.active)), act("סיסמה חדשה", true, () => { form.hidden = !form.hidden; })), form));
+        facts([["תפקיד", w.manager ? "אחראית" : "עובדת"], ["מצב", w.active ? "פתוחה" : "נעולה"], ...(w.manager ? [["רישומים", plain.format(w.takes)]] : [["ספירות", plain.format(w.counts)]]), ...(w.last_at ? [["אחרונה", `${short(w.last_at)} ${w.last_at.slice(11, 16)}`]] : [])]),
+        el("div", { className: "row", style: "margin-top:8px" }, act(w.active ? "לנעול" : "לפתוח", !w.active, lock(w.id, !w.active)), act("סיסמה חדשה", true, () => { form.hidden = !form.hidden; })), form,
+        el("button", { type: "button", className: "second small", textContent: w.manager ? "להפוך לעובדת שסופרת" : "להפוך לאחראית", async onclick(e) { if (!confirm(w.manager ? `להפוך את ${w.username} לעובדת?\nאפשר יהיה רק לספור מלאי.` : `להפוך את ${w.username} לאחראית?\nאפשר יהיה רק לרשום מה נלקח מהחנות, בלי לספור.`)) return; e.target.disabled = true; try { await rpc("worker_manager", { p_id: w.id, p_manager: !w.manager }); message("התפקיד הוחלף. צריך להיכנס שוב.", true); draw(true); } catch (err) { e.target.disabled = false; if (!err.quiet) message(err.message); } } })));
     }
     return [box];
   },
+  /** What was taken out of the store, one card for each place. The value is by cost before VAT, as it was when taken. */
+  async taken() {
+    const rows = await rpc("taken_log", { p_from: $("from").value, p_to: $("to").value }), worth = l => l.reduce((s, r) => s + r.qty * (r.cost || 0), 0), times = n => n === 1 ? "רישום אחד" : `${plain.format(n)} רישומים`;
+    const out = [hero("שווי מה שנלקח, לפי עלות", money(worth(rows))), el("p", { className: "muted", textContent: "לפי התאריכים למעלה. לחיצה על כרטסת פותחת את הפירוט. למחיקת רישום יש אפשרות רק כאן, אצלך." })];
+    for (const [place, sub] of Object.entries(PLACES)) {
+      const mine = rows.filter(r => r.place === place), units = mine.reduce((s, r) => s + r.qty, 0);
+      const body = mine.length ? list(mine, r => { const row = entry(r.name, `${r.who} · ${short(r.at)} ${r.at.slice(11, 16)} · ${r.barcode}`, [["נלקח", plain.format(r.qty)], ["שווי", r.cost > 0 ? money(r.qty * r.cost) : "אין עלות"]]);
+        row.append(el("button", { type: "button", className: "delete", textContent: "מחיקה", async onclick(e) {
+          if (!confirm(`למחוק את הרישום?\n${r.name}, כמות ${plain.format(r.qty)}, ${place}\nהכמות תחזור למלאי.`)) return;
+          e.target.disabled = true;
+          try { const x = await rpc("taken_delete", { p_id: r.id }); message(x.error ? "זה כבר נמחק." : `נמחק: ${r.name}, ${plain.format(r.qty)}`, !x.error); draw(true, true); } catch (err) { e.target.disabled = false; if (!err.quiet) message(err.message); }
+        } })); return row; }) : el("p", { textContent: "לא נרשם כלום בתאריכים האלה." });
+      const d = el("details", { className: "card alert" }, el("summary", {}, el("b", { textContent: place }), el("span", { textContent: mine.length ? `${times(mine.length)}, ${plain.format(units)} יחידות${hidden ? "" : ` · ${money(worth(mine))}`}` : sub })), body);
+      d.dataset.key = place; body.classList.remove("card"); out.push(d);
+    }
+    return out;
+  },
   async log() {
-    const [moves, back, stock] = await Promise.all([rpc("stock_log"), returned(), rpc("stock_now")]), kinds = { count: "נספר", extra: "נוסף לספירה", receipt: "משלוח" };
+    const today = iso(new Date()), [moves, back, stock, out] = await Promise.all([rpc("stock_log"), returned(), rpc("stock_now"), rpc("taken_log", { p_from: shift(today, -30), p_to: today })]), kinds = { count: "נספר", extra: "נוסף לספירה", receipt: "משלוח" };
     const names = await itemsOf(back.map(b => b.barcode)), counted = new Map(stock.map(s => [s.barcode, s.counted_at]));
-    const log = [...moves, ...back.map(b => ({ ...b, kind: "back", name: names.get(b.barcode)?.name || b.barcode }))].sort((a, b) => a.at < b.at ? 1 : a.at > b.at ? -1 : 0);
-    if (!log.length) return [note("עוד אין ספירות, משלוחים או זיכויים.")];
+    const log = [...moves, ...back.map(b => ({ ...b, kind: "back", name: names.get(b.barcode)?.name || b.barcode })), ...out.map(r => ({ ...r, kind: "taken" }))].sort((a, b) => a.at < b.at ? 1 : a.at > b.at ? -1 : 0);
+    if (!log.length) return [note("עוד אין תנועות מלאי.")];
     const where = r => isGeneral(r) ? "בלי ברקוד, לא משפיע על המלאי" : !counted.has(r.barcode) ? "המוצר עוד לא נספר" : r.at > counted.get(r.barcode) ? "נוסף למלאי" : "לפני הספירה, לא משנה את המלאי";
-    return [el("p", { className: "muted", textContent: "זיכויים מהקופה מגיעים לבד, מ-30 הימים האחרונים. ספירות ומשלוחים אפשר למחוק רק מכאן, ולעובדות אין אפשרות כזאת." }), list(log, r => {
+    return [el("p", { className: "muted", textContent: "זיכויים מהקופה מגיעים לבד, מ-30 הימים האחרונים. ספירות ומשלוחים אפשר למחוק רק מכאן, ולצוות אין אפשרות כזאת." }), list(log, r => {
       if (r.kind === "back") return entry(r.name, `${short(r.at)} ${r.at.slice(11, 16)} · עסקה ${r.id_deal} · ${r.barcode}`, [["זיכוי", "\u2066+" + plain.format(r.qty) + "\u2069"], ["מצב", where(r)]]);
+      if (r.kind === "taken") return entry(r.name, `${r.who} · ${short(r.at)} ${r.at.slice(11, 16)} · ${r.barcode}`, [[`נלקח: ${r.place}`, "\u2066-" + plain.format(r.qty) + "\u2069"], ["מצב", !counted.has(r.barcode) ? "המוצר עוד לא נספר" : r.at > counted.get(r.barcode) ? "ירד מהמלאי" : "לפני הספירה, לא משנה את המלאי"]]);
       const row = entry(r.name, `${[r.who, r.place, `${short(r.at)} ${r.at.slice(11, 16)}`, r.barcode].filter(Boolean).join(" · ")}`, [[kinds[r.kind], plain.format(r.qty)]]);
       row.append(el("button", { type: "button", className: "delete", textContent: "מחיקה", onclick: async e => {
         const what = { count: "הספירה", extra: "התוספת לספירה", receipt: "המשלוח" }[r.kind];
@@ -369,7 +388,7 @@ async function draw(keepMessage, silent) {
   const mine = ++turn;
   if (!silent) { scanner.stop(); if (!keepMessage) message(""); }
   $("title").textContent = TITLES[tab];
-  for (const b of $("nav").children) b.dataset.tab === (["unsold", "workers", "log", "count", "costs"].includes(tab) ? "more" : tab === "receipts" ? "today" : tab) ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current");
+  for (const b of $("nav").children) b.dataset.tab === (["unsold", "workers", "taken", "log", "count", "costs"].includes(tab) ? "more" : tab === "receipts" ? "today" : tab) ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current");
   $("range").hidden = ["stock", "workers", "log", "more", "order", "unsold", "count", "costs"].includes(tab) || (tab === "items" && Boolean(searchWords())); $("moreTools").hidden = tab !== "more"; $("range").classList.toggle("one", daily(tab)); $("workerTools").hidden = tab !== "workers"; $("toBox").hidden = daily(tab); $("fromText").textContent = daily(tab) ? `יום ${weekday($("from").value)}` : "מתאריך"; $("stockTools").hidden = tab !== "stock";
   $("range").querySelectorAll("[data-days]").forEach(b => { b.hidden = daily(tab) && b.dataset.days !== "1"; });
   $("prev").hidden = $("next").hidden = !daily(tab); $("next").disabled = $("from").value >= iso(new Date());
@@ -407,7 +426,7 @@ async function signOut(text) {
 $("logout").onclick = () => signOut();
 const expired = autoSignOut(() => session.get("refresh"), signOut, 5);
 function go(t) { if (daily(tab) && !daily(t) && $("from").value === $("to").value) { $("to").value = iso(new Date()); $("from").value = shift($("to").value, -29); } if (daily(t) && !daily(tab)) $("from").value = $("to").value = iso(new Date()); tab = t; orderFrom = null; scrollTo(0, 0); draw(); }
-$("nav").onclick = $("moreTools").onclick = $("openLog").onclick = $("openCount").onclick = e => { const t = e.target.closest("[data-tab]")?.dataset.tab; if (t) go(t); };
+$("nav").onclick = $("moreTools").onclick = $("openLog").onclick = $("openTaken").onclick = $("openCount").onclick = e => { const t = e.target.closest("[data-tab]")?.dataset.tab; if (t) go(t); };
 $("prev").onclick = $("next").onclick = e => { $("from").value = $("to").value = shift($("from").value, e.currentTarget.id === "prev" ? -1 : 1); draw(); };
 let typing = 0;
 $("search").oninput = () => { clearTimeout(typing); typing = setTimeout(() => { if (tab === "items" && session.get("refresh")) draw(); }, 350); };
@@ -458,9 +477,22 @@ async function loadCodes() { try { const all = new Set(); for (let n = 0, part; 
 scanner.known = code => codes ? sameCode(code).some(b => codes.has(b)) : null;
 $("scan").onclick = () => { if (!codes) loadCodes(); scanner.start(c => { $("barcode").value = c; showPicked(); }); };
 $("stop").onclick = () => scanner.stop();
+const showTake = on => { $("takeBox").hidden = !on; $("takeButton").setAttribute("aria-expanded", String(on)); };
+$("takeButton").onclick = () => showTake($("takeBox").hidden);
+$("takeTo").append(...Object.entries(PLACES).map(([name, sub]) => el("button", { className: "second", value: "take:" + name }, el("b", { textContent: name }), el("small", { textContent: sub }))));
+let takeCode = null;  // the same code is sent again after a lost answer, so nothing is taken twice
+async function takeOut(place) {
+  const barcode = $("barcode").value.trim(), qty = Number($("qty").value), key = [barcode, qty, place].join("|");
+  if (!(qty > 0)) return message("צריך לרשום כמה נלקח.");
+  if (takeCode?.key !== key) takeCode = { key, uid: newCode() };
+  const r = await rpc("owner_take", { p_uid: takeCode.uid, p_barcode: barcode, p_qty: qty, p_place: place });
+  if (r.error) return message(r.error === "not_found" ? "הברקוד לא נמצא בקטלוג." : "לא נשמר.");
+  takeCode = null; $("receive").reset(); clearPicked(); showTake(false); message(`נרשם: ${r.name}, ${plain.format(qty)}, ${place}`, true); draw(true);
+}
 $("receive").onsubmit = async e => {
   e.preventDefault(); const button = e.submitter; if (button) button.disabled = true;
   try {
+    if (button?.value.startsWith("take:")) { await takeOut(button.value.slice(5)); button.disabled = false; return; }
     const mode = button ? button.value : $("countButton").value, counting = mode !== "receive";
     if (mode === "replace" && !confirm("להחליף את כל מה שנספר עד עכשיו במוצר הזה בכמות שרשמת?")) { button.disabled = false; return; }
     const qty = Number($("qty").value), r = await rpc(counting ? "owner_count" : "receive_goods", { p_barcode: $("barcode").value, p_qty: qty, ...(counting ? { p_mode: mode } : {}) });
@@ -484,8 +516,8 @@ $("link").textContent = new URL("count.html", location.href).href;
 $("addWorker").onsubmit = async e => {
   e.preventDefault();
   try {
-    const r = await rpc("worker_add", { p_username: $("workerName").value, p_password: $("workerPass").value });
-    const errors = { taken: "כבר יש עובדת עם שם המשתמש הזה.", bad_password: "הסיסמה צריכה להיות באורך 6 תווים לפחות.", bad_name: "שם המשתמש צריך להיות באורך 2 תווים לפחות." };
+    const r = await rpc("worker_add", { p_username: $("workerName").value, p_password: $("workerPass").value, p_manager: $("workerRole").value === "manager" });
+    const errors = { taken: "כבר יש בצוות שם משתמש כזה.", bad_password: "הסיסמה צריכה להיות באורך 6 תווים לפחות.", bad_name: "שם המשתמש צריך להיות באורך 2 תווים לפחות." };
     if (r.error) return message(errors[r.error]);
     $("addWorker").reset(); message(`נוספה: ${r.username}`, true); draw(true);
   } catch (err) { if (!err.quiet) message(err.message); }
