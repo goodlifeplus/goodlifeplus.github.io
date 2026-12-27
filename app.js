@@ -77,11 +77,13 @@ const byScan = () => scannedCode !== "" && $("search").value === scannedCode;
 const searchWords = () => { if (byScan()) return scannedCode; const w = $("search").value.replace(/["\\,()*%_]/g, " ").trim().split(/\s+/).join("*"); return w.length > 1 ? w : ""; };
 /** Any item in the catalog, by name or barcode. */
 async function search(words) {
-  const like = encodeURIComponent(`"*${words}*"`), exact = byScan(), filter = exact ? `barcode=in.(${encodeURIComponent(sameCode(words).map(b => `"${b}"`).join(","))})` : `or=(name.ilike.${like},barcode.like.${like})`, [items, suppliers, plan] = await Promise.all([read(`items?select=barcode,name,supplier_id,cost,sale_price&${filter}&order=name&limit=60`), read("suppliers?select=id,name"), rpc("plan")]);
+  const like = encodeURIComponent(`"*${words}*"`), exact = byScan(), filter = exact ? `barcode=in.(${encodeURIComponent([...new Set([...sameCode(words), ...alike(words)])].map(b => `"${b}"`).join(","))})` : `or=(name.ilike.${like},barcode.like.${like})`, [items, suppliers, plan] = await Promise.all([read(`items?select=barcode,name,supplier_id,cost,sale_price&${filter}&order=name&limit=60`), read("suppliers?select=id,name"), rpc("plan")]);
+  let others = [];
+  if (exact || /^\d{8,}$/.test(words)) { const own = items.find(i => i.barcode === sameCode(words)[0]); if (own) { others = items.filter(i => alike(own.barcode).includes(i.barcode)); items.splice(0, items.length, own); } }  // the exact barcode wins over ones that only look like it
   if (!items.length) return [note(exact ? `לא מצאתי מוצר עם הברקוד ${words}. אפשר לסרוק שוב או לחפש לפי שם.` : "לא מצאתי מוצר כזה.")];
   const by = new Map(plan.map(p => [p.barcode, p])), names = new Map(suppliers.map(s => [s.id, s.name]));
   return [el("p", { className: "muted", textContent: items.length === 60 ? "60 התוצאות הראשונות. אפשר לדייק את החיפוש." : items.length === 1 ? "תוצאה אחת" : `${plain.format(items.length)} תוצאות` }), list(items, i => { const p = by.get(i.barcode), net = i.sale_price / VAT;
-    return withMin(entry(i.name, [i.barcode, names.get(i.supplier_id)].filter(Boolean).join(" · "), [["מחיר", i.sale_price > 0 ? money(i.sale_price) : "לא רשום"], ["עלות", i.cost > 0 ? money(i.cost) : "לא רשומה"], ...(i.sale_price > 0 && i.cost > 0 ? [["רווח ליחידה", `${money(net - i.cost)} (${percent((net - i.cost) / net * 100)})`]] : []), ["במלאי", p && p.stock !== null ? plain.format(p.stock) : "לא נספר"], ["נמכר ב-30 יום", plain.format(p ? p.sold : 0)]]), { barcode: i.barcode, name: i.name, min: p ? p.min : null }); })];
+    return withMin(entry(i.name, [i.barcode, names.get(i.supplier_id)].filter(Boolean).join(" · "), [["מחיר", i.sale_price > 0 ? money(i.sale_price) : "לא רשום"], ["עלות", i.cost > 0 ? money(i.cost) : "לא רשומה"], ...(i.sale_price > 0 && i.cost > 0 ? [["רווח ליחידה", `${money(net - i.cost)} (${percent((net - i.cost) / net * 100)})`]] : []), ["במלאי", p && p.stock !== null ? plain.format(p.stock) : "לא נספר"], ["נמכר ב-30 יום", plain.format(p ? p.sold : 0)]]), { barcode: i.barcode, name: i.name, min: p ? p.min : null }); }), ...choices("יש עוד מוצר עם ברקוד דומה:", others, i => { $("search").value = scannedCode = i.barcode; draw(); })];
 }
 let hidden = memory.get("hidden") === "on";  // sales, costs and profit are hidden on every screen; kept on this phone
 const SECRET = new Set(["", "מכירות", "עלות", "עלות לפני מע״מ", "רווח", "רווח גולמי", "רווח ליחידה", "רווח משוער", "אחוז רווח", "מזה רווח משוער", "מזה משוער", "הפסד", "הפסד ב-30 יום", "רווח ב-30 יום", "מכירות ב-30 יום", "שווי", "כסף תקוע", "חסר, לפי עלות", "עודף, לפי עלות"]);
@@ -490,8 +492,8 @@ async function showPicked(exact) {
   const show = (...parts) => { if (mine !== pick) return; $("picked").replaceChildren(...parts); $("picked").hidden = false; };
   show(el("div", { className: "muted", textContent: "מחפש את המוצר..." }));
   try {
-    const wanted = sameCode(code);
-    const found = await read(`items?select=barcode,name,supplier_id,cost,sale_price&barcode=in.(${encodeURIComponent(wanted.map(b => `"${b}"`).join(","))})`);
+    const wanted = sameCode(code), all = [...new Set([...wanted, ...wanted.flatMap(alike)])];
+    const found = await read(`items?select=barcode,name,supplier_id,cost,sale_price&barcode=in.(${encodeURIComponent(all.map(b => `"${b}"`).join(","))})`);
     const same = exact ? [] : twins(code, b => found.some(i => i.barcode === b));
     if (same.length > 1) { if (mine === pick) choosing = true; return show(el("div", { className: "name", textContent: "יש כמה מוצרים עם הברקוד הזה. מה מהם אצלך ביד?" }), ...same.map(b => el("button", { type: "button", className: "wide second", textContent: `${found.find(i => i.barcode === b).name} · ${b}`, onclick() { $("barcode").value = b; showPicked(true); } }))); }
     const item = exact ? found.find(i => i.barcode === code) : wanted.map(b => found.find(i => i.barcode === b)).find(Boolean);
@@ -500,7 +502,8 @@ async function showPicked(exact) {
     if (mine === pick) { countButtons(status); $("barcode").value = item.barcode; }
     const now = stock.find(s => s.barcode === item.barcode);
     show(el("div", { className: "name big", textContent: item.name }), el("div", { className: "muted", textContent: [item.barcode, supplier[0]?.name].filter(Boolean).join(" · ") }),
-      facts([["מחיר", item.sale_price > 0 ? money(item.sale_price) : "לא רשום"], ["עלות", item.cost > 0 ? money(item.cost) : "לא רשומה"], ["במלאי", now ? plain.format(now.stock) : "עוד לא נספר"], ...(status.counted > 0 ? [["נספר", plain.format(status.counted)]] : [])]), minimum({ barcode: item.barcode, name: item.name, min: rule[0] ? rule[0].min_qty : null }));
+      facts([["מחיר", item.sale_price > 0 ? money(item.sale_price) : "לא רשום"], ["עלות", item.cost > 0 ? money(item.cost) : "לא רשומה"], ["במלאי", now ? plain.format(now.stock) : "עוד לא נספר"], ...(status.counted > 0 ? [["נספר", plain.format(status.counted)]] : [])]), minimum({ barcode: item.barcode, name: item.name, min: rule[0] ? rule[0].min_qty : null }),
+      ...choices("יש עוד מוצר עם ברקוד דומה. אם הוא זה שביד, ללחוץ עליו:", found.filter(i => alike(item.barcode).includes(i.barcode)), i => { $("barcode").value = i.barcode; showPicked(true); }));
   } catch (err) { if (mine === pick) { clearPicked(); if (!err.quiet) message(err instanceof TypeError ? "אין חיבור לאינטרנט. כדאי לנסות שוב." : err.message); } }
 }
 $("barcode").onchange = () => showPicked(); $("barcode").oninput = clearPicked;

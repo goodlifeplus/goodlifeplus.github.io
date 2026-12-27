@@ -49,22 +49,22 @@ async function fromCatalog(codes) {
   return out;
 }
 let basketAsk = 0, basketTyping = 0, basketQueue = Promise.resolve();
-const offer = (title, items) => $("basketChoice").replaceChildren(...choices(title, items.map(i => ({ ...i, side: i.sale_price > 0 ? money(i.sale_price) : "" })), i => { $("basketFind").value = ""; offer("", []); basket.add(i); }));
-/** A scanned or typed barcode. A printed code can fit two catalog items (with and without a 0 in front): then a person chooses. */
-async function basketCode(code) {
+const offer = (title, items, pick = i => basket.add(i)) => $("basketChoice").replaceChildren(...choices(title, items.map(i => ({ ...i, side: i.sale_price > 0 ? money(i.sale_price) : "" })), i => { $("basketFind").value = ""; offer("", []); pick(i); }));
+/** A scanned or typed barcode. The item with exactly this code comes first. When there is none and two others fit (zeros in front), a person chooses. */
+async function basketCode(code, scanned) {
   const wanted = sameCode(code.replace(/["\\]/g, "")); if (!wanted.length) return false;
-  const mine = era, found = await fromCatalog(wanted); if (mine !== era) return true;
+  const mine = era, found = await fromCatalog([...new Set([...wanted, ...wanted.flatMap(alike)])]); if (mine !== era) return true;
   const bare = b => b.replace(/^0+/, ""), first = wanted.map(b => found.find(i => i.barcode === b)).find(Boolean);
   if (!first) return false;
-  const same = found.filter(i => bare(i.barcode) === bare(first.barcode));
-  if (same.length > 1) { basketSay("יש כמה מוצרים עם הברקוד הזה, ועוד לא נוסף כלום. לבחור למטה.", false); offer("מה מהם אצלך ביד?", same); } else { offer("", []); basket.add(first); }
+  const same = first.barcode === wanted[0] ? [first] : found.filter(i => bare(i.barcode) === bare(first.barcode)), others = found.filter(i => alike(first.barcode).includes(i.barcode));
+  if (same.length > 1) { basketSay("יש כמה מוצרים עם הברקוד הזה, ועוד לא נוסף כלום. לבחור למטה.", false); offer("מה מהם אצלך ביד?", same); } else { const n = basket.added; scanned ? basket.scan(first) : basket.add(first); basket.added > n ? offer(SWAP, others, i => basket.swap(first.barcode, i)) : offer(MORE, others); }
   return true;
 }
 const basketFail = err => { if (!err.quiet) basketSay(`לא נוסף לרשימה. ${err.message}`, false); };
 /** One scan after another, in order. */
 function basketScanned(code) {
   const mine = era;
-  basketQueue = basketQueue.then(async () => { if (mine !== era || tab !== "basket") return; try { if (!await basketCode(code)) basketSay(`הברקוד ${code} לא נמצא, ולא נוסף לרשימה.`, false); } catch (err) { basketFail(err); } });
+  basketQueue = basketQueue.then(async () => { if (mine !== era || tab !== "basket") return; const n = basket.added; try { if (!await basketCode(code, true)) basketSay(`הברקוד ${code} לא נמצא, ולא נוסף לרשימה.`, false); } catch (err) { basketFail(err); } scanner.told(basket.added > n); });
 }
 async function basketSearch(enter) {
   const mine = ++basketAsk, text = $("basketFind").value.trim(), words = text.replace(/["\\,()*%_]/g, " ").trim().split(/\s+/).join("*");
@@ -73,7 +73,8 @@ async function basketSearch(enter) {
     if (words.length < 2) { offer("", []); if (enter && text) basketSay(`${text} לא נמצא.`, false); return; }
     const like = encodeURIComponent(`"*${words}*"`), items = await read(`items?select=barcode,name,sale_price&or=(name.ilike.${like},barcode.like.${like})&order=name&limit=25`);
     if (mine !== basketAsk || tab !== "basket") return;
-    offer(items.length === 25 ? "25 התוצאות הראשונות. לחיצה מוסיפה לרשימה." : "לחיצה מוסיפה לרשימה.", items);
+    const own = /^\d{8,}$/.test(words) && items.find(i => i.barcode === words); const others = own ? items.filter(i => alike(own.barcode).includes(i.barcode)) : []; if (own) items.splice(0, items.length, own);
+    offer(items.length === 25 ? "25 התוצאות הראשונות. לחיצה מוסיפה לרשימה." : "לחיצה מוסיפה לרשימה.", items, i => { if (others.length) offer(SWAP, others, x => basket.swap(own.barcode, x)); basket.add(i); });
     if (!items.length) basketSay("לא מצאתי מוצר כזה.", false); else if ($("basketLast").classList.contains("missing")) basketSay("");
   } catch (err) { if (mine === basketAsk) basketFail(err); }
 }

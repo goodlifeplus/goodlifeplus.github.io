@@ -4,7 +4,7 @@
 <meta name="theme-color" content="#f3f5f9" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#0f131a" media="(prefers-color-scheme: dark)">
 <meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="ספירת מלאי">
 <link rel="manifest" href="count.webmanifest"><link rel="icon" href="count-192.png"><link rel="apple-touch-icon" href="count-180.png">
-<link rel="stylesheet" href="style.css?v=21"></head><body><main>
+<link rel="stylesheet" href="style.css?v=22"></head><body><main>
 <div class="head"><p class="brand"><img src="count-192.png" alt="">החיים הטובים פלוס</p><button id="logout" type="button" class="second" hidden>יציאה</button></div><h1 id="title">ספירת מלאי</h1><div id="msg" role="status" hidden></div>
 <section id="who" hidden><img class="logo" src="count-192.png" alt=""><form id="whoForm" class="card"><label>שם משתמש<input id="whoName" maxlength="40" required autocomplete="username" autocapitalize="off"></label>
   <label>סיסמה<input id="password" type="password" maxlength="72" required autocomplete="current-password" dir="ltr"></label><button class="wide">כניסה</button></form><div class="install"></div></section>
@@ -18,10 +18,10 @@
   <div id="takenBox" class="card" hidden><h2>נרשם לאחרונה</h2><div id="takenList"></div></div>
   <div id="progressBox" class="card" hidden><div id="progress" class="name"></div><progress id="bar" max="100" value="0" aria-label="התקדמות הספירה"></progress></div>
   <p class="muted"><span id="me"></span> · <span id="done">0</span> <span id="doneText">נספרו עכשיו</span></p></section>
-<section id="item" class="card" hidden><div class="name big" id="name"></div><div class="muted" id="code" dir="ltr"></div><div class="warn" id="before" hidden></div><p id="total" class="name" role="status" hidden></p>
+<section id="item" class="card" hidden><div class="name big" id="name"></div><div class="muted" id="code" dir="ltr"></div><div id="other"></div><div class="warn" id="before" hidden></div><p id="total" class="name" role="status" hidden></p>
   <form id="qtyForm"><label id="placeBox">איפה סופרים?<select id="place"><option value="">לא חשוב</option><option>מדף</option><option>מחסן</option><option>אחר</option></select></label>
     <label><span id="qtyText">כמה יש במקום הזה?</span><input id="qty" class="qty" type="number" inputmode="decimal" min="0" max="100000" step="any" required></label>
     <fieldset id="toBox" hidden><legend>לאן נלקח?</legend><div id="to" class="places"></div></fieldset>
     <button id="save" class="wide">שמירה</button>
     <button id="back" type="button" class="wide second">ביטול</button></form></section>
-</main><script src="config.js?v=21"></script><script src="common.js?v=21"></script><script src="basket.js?v=21"></script><script src="count.js?v=21"></script></body></html>
+</main><script src="config.js?v=22"></script><script src="common.js?v=22"></script><script src="basket.js?v=22"></script><script src="count.js?v=22"></script></body></html>

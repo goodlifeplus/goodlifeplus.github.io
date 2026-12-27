@@ -51,8 +51,12 @@ function sameCode(code) {
   return [...new Set(all)].filter(b => b && b !== "0;" && b !== ";");
 }
 
-/** Catalog barcodes that look the same when printed: the scanner cannot tell 0788... from 788..., so a person has to choose. */
-const twins = (code, has) => { const c = code.trim().replace(/^0+/, ""); return /^\d{6,}$/.test(c) ? [c, "0" + c, "00" + c].filter(has) : []; };
+/** Catalog barcodes that differ only by zeros in front. A person chooses between them only when the code itself is not in the catalog:
+ *  the scanner always gives 0788... as 788..., the same as the register, so the item with exactly this code is the one the register sells. */
+const twins = (code, has) => { if (has(code.trim())) return []; const c = code.trim().replace(/^0+/, ""); return /^\d{6,}$/.test(c) ? [c, "0" + c, "00" + c].filter(has) : []; };
+
+/** Other codes that differ from this one only by zeros in front or a stray ";". The screen offers their products next to the one that was opened. */
+const alike = code => { const c = code.trim().replace(/^;|;$/g, "").replace(/^0+/, ""); return /^\d{2,}$/.test(c) ? [..."012345"].map(n => "0".repeat(n) + c).concat(c + ";", ";" + c).filter(b => b !== code) : []; };
 
 /** Barcode scanning with the phone camera. Uses the phone's own reader, and zxing where there is none (iPhone) or when it finds nothing. */
 const scanner = {
@@ -61,6 +65,13 @@ const scanner = {
   beep() {
     if (navigator.vibrate) navigator.vibrate(80);
     try { const o = this.audio.createOscillator(), g = this.audio.createGain(); o.frequency.value = 1000; g.gain.value = 0.15; o.connect(g).connect(this.audio.destination); o.start(); o.stop(this.audio.currentTime + 0.12); } catch { /* no sound */ }
+  },
+  /** Tells the person what happened to a reading, when the camera stays open: a high sound for added, a low one for not added. */
+  told(added) {
+    if (!this.active) return;
+    this.tools.tip.textContent = added ? "נוסף לרשימה. אפשר לעבור למוצר הבא." : "לא נוסף. ההסבר כתוב בהודעה."; if (added) return this.beep();
+    if (navigator.vibrate) navigator.vibrate([200, 80, 200]);
+    try { const o = this.audio.createOscillator(), g = this.audio.createGain(); o.frequency.value = 280; g.gain.value = 0.2; o.connect(g).connect(this.audio.destination); o.start(); o.stop(this.audio.currentTime + 0.35); } catch { /* no sound */ }
   },
   stop() {
     this.active = false; this.run++; clearTimeout(this.timer); this.timer = null; this.last = ""; this.times = 0;
@@ -137,11 +148,13 @@ const scanner = {
     zoom.onclick = async () => { try { await set({ zoom: near ? Math.max(1, can.zoom.min) : Math.min(2, can.zoom.max) }); near = !near; zoom.setAttribute("aria-pressed", String(near)); } catch { zoom.hidden = true; } };
     if (can.focusMode && can.focusMode.includes("continuous")) await set({ focusMode: "continuous" }).catch(() => { /* keeps its own focus */ });
   },
-  /** many: the camera stays open for one item after another. The same item counts again only after it left the picture for 2 seconds. */
+  /** many: the camera stays open for one item after another. Each item is told once, until it is out of the picture for 2 seconds. Another item is told
+   *  only 1 second after the last one was seen, so a neighbour in the same picture waits. Time alone cannot tell a second unit from a lost picture,
+   *  so the list never raises a quantity by a scan (basket.scan), and the page says with told() what was done. */
   async start(onCode, many = false) {
     message("");
     if (!navigator.mediaDevices) return message("המצלמה לא זמינה כאן. אפשר להקליד את הברקוד.");
-    this.stop(); this.active = true; this.dress(); let held = "", seen = 0, got = 0; const bare = c => c.replace(/^0+/, ""); $("camera").hidden = false;
+    this.stop(); this.active = true; this.dress(); let seen = 0, got = 0; const here = new Map(), bare = c => c.replace(/^0+/, ""); $("camera").hidden = false;
     this.tools.light.hidden = this.tools.zoom.hidden = true; this.tools.tip.textContent = "מכוונים ברקוד אחד לתוך המסגרת.";
     try { this.audio ??= new AudioContext(); this.audio.resume(); } catch { /* no sound */ }  // phones allow sound only from a tap
     const video = $("video"), mine = this.run;
@@ -158,15 +171,19 @@ const scanner = {
       const look = async () => {
         if (mine !== this.run) return;
         const late = Date.now() - began > 4000; let r;
-        if (late && !helped && !held) { helped = true; this.tools.tip.textContent = "עוד לא נקרא? כדאי להתרחק או להתקרב לאט, להפעיל הגדלה או פנס, או להקליד את הברקוד."; this.zxing().catch(() => { /* only an extra reader */ }); }
+        if (late && !helped && !here.size) { helped = true; this.tools.tip.textContent = "עוד לא נקרא? כדאי להתרחק או להתקרב לאט, להפעיל הגדלה או פנס, או להקליד את הברקוד."; this.zxing().catch(() => { /* only an extra reader */ }); }
         if (video.readyState >= 2 && video.videoWidth) {
           if (detector) try { r = await this.native(detector, video, turn); broken = 0; } catch { if (++broken > 9) { detector = null; this.zxing().catch(() => { /* typing still works */ }); } }
           if (mine !== this.run) return;
           if (!r && window.ZXing && (!detector || late)) r = this.byZxing(video, turn);
           turn++;
         }
-        if (many) { if (r && bare(r.code) === held) { seen = Date.now(); r = undefined; if (seen - got > 1500) this.tools.tip.textContent = "המוצר הזה כבר ברשימה. לעוד אחד: להרחיק את הברקוד לשתי שניות ולסרוק שוב, או ללחוץ על +."; } else if (!r && Date.now() - seen > 2000) held = ""; }
-        if (many && r && this.sure(r.code, r.format)) { held = bare(r.code); seen = got = Date.now(); this.tools.tip.textContent = "נסרק. אפשר לעבור למוצר הבא."; this.last = ""; this.times = 0; this.beep(); onCode(/^0\d{12}$/.test(r.code) ? r.code.slice(1) : r.code); }
+        if (many && r) {
+          const now = Date.now(), code = bare(r.code);
+          if (now - (here.get(code) ?? -Infinity) <= 2000) { here.set(code, now); seen = now; r = undefined; if (now - got > 1500) this.tools.tip.textContent = "המוצר הזה כבר נסרק. לעוד אחד: ללחוץ על + ברשימה."; }
+          else if (now - seen <= 1000) r = undefined;
+        }
+        if (many && r && this.sure(r.code, r.format)) { seen = got = Date.now(); here.set(bare(r.code), seen); this.last = ""; this.times = 0; onCode(/^0\d{12}$/.test(r.code) ? r.code.slice(1) : r.code); }
         else if (!many && r && this.sure(r.code, r.format)) { this.stop(); this.beep(); return onCode(/^0\d{12}$/.test(r.code) ? r.code.slice(1) : r.code); }  // some phones add a 0 to 12-digit codes; the search tries both
         this.timer = setTimeout(look, 90);
       };

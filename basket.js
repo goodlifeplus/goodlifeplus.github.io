@@ -5,7 +5,7 @@ const unitsText = n => { const v = Math.round(n * 1000) / 1000; return v === 1 ?
 function makeBasket({ box, key, prices, record, say }) {
   const num = new Intl.NumberFormat("he-IL", { maximumFractionDigits: 3 }), nis = new Intl.NumberFormat("he-IL", { style: "currency", currency: "ILS" }), cash = v => `\u2068${nis.format(v)}\u2069`;
   const round = v => Math.min(100000, Math.round(v * 1000) / 1000), cents = r => Math.round(r.price * r.qty * 100 + 1e-6);
-  let rows = [], bar = null, text = "", onlyHere = "";  // text: the list as it was last kept or read; onlyHere: its place, when the phone refuses to keep it
+  let added = 0, rows = [], bar = null, text = "", onlyHere = "";  // text: the list as it was last kept or read; onlyHere: its place, when the phone refuses to keep it
   const keep = () => { text = rows.length ? JSON.stringify(rows) : ""; memory.set(key(), text); onlyHere = memory.get(key()) === text ? "" : key(); };
   function load() {
     if (onlyHere && onlyHere === key()) return;
@@ -52,14 +52,30 @@ function makeBasket({ box, key, prices, record, say }) {
     add(i, qty = 1) {
       changed();
       const row = rows.find(r => r.barcode === i.barcode) || { barcode: i.barcode, name: i.name || i.barcode, price: Number(i.sale_price) || 0, qty: 0 };
-      row.qty = round(row.qty + qty); rows = [row, ...rows.filter(r => r !== row)]; keep(); draw();
+      added++; row.qty = round(row.qty + qty); rows = [row, ...rows.filter(r => r !== row)]; keep(); draw();
       session.set("used", String(Date.now()));  // scanning without touching the screen is also use
       say(`ברשימה: ${row.name}, כמות ${num.format(row.qty)}`, true);
+    },
+    /** From the camera. A product that is already in the list is not raised: only a person knows if there is really one more. */
+    scan(i) {
+      changed(); const row = rows.find(r => r.barcode === i.barcode); if (!row) return this.add(i);
+      if (rows[0] !== row) { rows = [row, ...rows.filter(r => r !== row)]; keep(); draw(); }
+      session.set("used", String(Date.now()));
+      say(`${row.name} כבר ברשימה, כמות ${num.format(row.qty)}. לא נוסף עוד אחד. אם יש עוד, ללחוץ על +.`, false);
+    },
+    get added() { return added; },
+    /** The product in the hand is another one with a look-alike barcode: moves one unit to it. */
+    swap(from, i) {
+      changed(); const row = rows.find(r => r.barcode === from);
+      if (!row) { draw(); return say("המוצר כבר לא ברשימה, ולא הוחלף כלום.", false); }
+      const n = Math.min(1, row.qty); row.qty = round(row.qty - n); if (!(row.qty > 0)) rows = rows.filter(r => r !== row);
+      this.add(i, n);
     },
     /** New names and prices from the catalog. */
     fresh(items) { const now = new Map(items.map(i => [i.barcode, i])); for (const r of rows) { const i = now.get(r.barcode); if (i) { r.name = i.name || r.name; r.price = Number(i.sale_price) || 0; } } keep(); },
   };
 }
+const SWAP = "יש עוד מוצר עם ברקוד דומה. אם הוא זה שביד, לחיצה מחליפה יחידה אחת:", MORE = "יש עוד מוצר עם ברקוד דומה. אם הוא זה שביד, לחיצה מוסיפה אותו:";
 /** Buttons to choose one of several items. */
-const choices = (title, items, pick) => items.length ? [el("p", { className: "muted", textContent: title }), ...items.map(i => el("button", { type: "button", className: "menu", onclick: () => pick(i) },
+const choices = (title, items, pick) => items.length ? [el("p", { className: "muted", textContent: title }), ...items.map(i => el("button", { type: "button", className: "menu", onclick: e => { if (e.currentTarget.isConnected) pick(i); } },
   el("div", { className: "grow" }, el("div", { className: "name", textContent: i.name || i.barcode }), el("div", { className: "muted", textContent: i.barcode })), i.side ? el("b", { textContent: i.side }) : ""))] : [];

@@ -21,12 +21,16 @@ function home() { item = null; again = null; $("me").textContent = who; $("text"
 function fill(data) {
   item = data;
   const had = data.counted !== null;
-  $("name").textContent = data.name; $("code").textContent = data.barcode;
+  $("name").textContent = data.name; $("code").textContent = data.barcode; drawOther();
   $("before").hidden = !had; sum(); for (const i of document.querySelectorAll("input[name=to]")) i.checked = false;
   $("save").textContent = manager ? "לרשום ולהוריד מהמלאי" : had ? "להוסיף לספירה" : "שמירה";
   if (had) $("before").textContent = `כבר נספר: ${Number(data.counted)}. הכמות החדשה תתווסף. (${[data.who, data.place].filter(Boolean).join(", ")}, ${data.at.slice(8, 10)}.${data.at.slice(5, 7)} ${data.at.slice(11, 16)})`;
   show("item");
 }
+
+/** Products with a look-alike barcode, from the list on the phone. */
+const others = code => alike(code).filter(b => names.has(b)).map(b => ({ barcode: b, name: names.get(b) }));
+const drawOther = () => { if (item) $("other").replaceChildren(...choices("יש עוד מוצר עם ברקוד דומה. אם הוא זה שביד, ללחוץ עליו:", others(item.barcode), i => open(i.barcode, true))); };
 
 /** Shows what the total will be, for an item that was already counted. */
 function sum() {
@@ -40,13 +44,13 @@ const devices = () => { try { return JSON.parse(memory.get("devices") || "{}"); 
 
 /** The item list, kept while the page is open, so items are recognised without a connection. */
 let names = new Map();
-async function loadNames() { try { names = new Map(await rpc("count_names")); } catch { /* next time */ } }
+async function loadNames() { try { names = new Map(await rpc("count_names")); drawOther(); } catch { /* next time */ } }
 const known = code => sameCode(code).find(b => names.has(b));
 scanner.known = code => names.size ? Boolean(known(code)) : null;
 
-async function open(barcode, exact) {
+async function open(barcode, exact, scanned) {
   const me = token;
-  message(""); again = null;
+  message(""); again = null; if (manager) $("results").replaceChildren();
   const same = exact ? [] : twins(barcode, b => names.has(b));
   if (same.length > 1) {
     home(); $("results").replaceChildren(...same.map(b => el("button", { type: "button", className: "wide second", textContent: `${names.get(b)} · ${b}`, onclick: () => open(b, true) })));
@@ -63,7 +67,7 @@ async function open(barcode, exact) {
   }
   if (me !== token) return;  // signed out while waiting for the answer
   if (data.error) { message(`הברקוד לא נמצא: ${barcode}. אפשר לסרוק שוב, או להקליד למטה ברקוד או שם מוצר.`); return scrollTo(0, 0); }
-  if (manager) { basket.add(data); $("text").value = ""; return $("results").replaceChildren(); }
+  if (manager) { const n = basket.added; scanned ? basket.scan(data) : basket.add(data); $("text").value = ""; const raised = basket.added > n; return $("results").replaceChildren(...choices(raised ? SWAP : MORE, others(data.barcode), i => { $("results").replaceChildren(); raised ? basket.swap(data.barcode, i) : basket.add(i); })); }
   $("qty").value = ""; fill(data); $("qty").focus({ preventScroll: true }); $("item").scrollIntoView();
 }
 
@@ -176,7 +180,7 @@ const basket = makeBasket({ box: $("basketBox"), key: () => "basket:" + who, pri
   else if (!stuck) message(`אין קליטה. ${left.length === 1 ? "רישום אחד שמור" : `${left.length} רישומים שמורים`} בטלפון, וזה יישלח לבד.`);
 } });
 let scans = Promise.resolve();
-$("scan").onclick = () => manager ? scanner.start(code => { scans = scans.then(() => manager ? open(code) : null); }, true) : scanner.start(open);
+$("scan").onclick = () => manager ? scanner.start(code => { scans = scans.then(async () => { if (!manager) return; const n = basket.added; await open(code, false, true); scanner.told(basket.added > n); }); }, true) : scanner.start(open);
 $("stop").onclick = () => scanner.stop();
 $("back").onclick = () => { message(""); home(); };
 $("qty").oninput = sum;
