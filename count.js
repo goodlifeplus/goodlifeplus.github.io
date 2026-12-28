@@ -80,7 +80,7 @@ const waiting = () => { try { return JSON.parse(memory.get("waiting") || "[]"); 
 const store = l => memory.set("waiting", l.length ? JSON.stringify(l) : "");
 const drop = uid => store(waiting().filter(e => e.uid !== uid));
 const refuse = (uid, problem) => { counted = counted.filter(c => c.uid !== uid); store(waiting().map(e => e.uid === uid ? { ...e, problem } : e)); };
-const REASONS = { old: "נרשם לפני יותר מיומיים, או לפני שהספירה הנוכחית התחילה.", not_found: "הברקוד לא נמצא בקטלוג.", bad_input: "הכמות או המקום לא תקינים." };
+const REASONS = { old: "נרשם לפני יותר מיומיים, או לפני שהספירה הנוכחית התחילה.", replaced: "הכמות תוקנה על ידי מנהל החנות אחרי הספירה הזאת, ולכן היא לא נוספה.", not_found: "הברקוד לא נמצא בקטלוג.", bad_input: "הכמות או המקום לא תקינים." };
 const sameRole = e => Boolean(e.take) === manager;
 const mine = () => waiting().filter(e => e.who === who && sameRole(e) && !e.problem);
 const send = (e, seen) => e.take ? rpc("take_put", { p_uid: e.uid, p_barcode: e.barcode, p_qty: e.qty, p_place: e.place, p_age: (Date.now() - e.at) / 1000 }) : rpc("count_put", { p_uid: e.uid, p_barcode: e.barcode, p_qty: e.qty, p_place: e.place, p_seen: seen, p_age: (Date.now() - e.at) / 1000 });
@@ -105,8 +105,8 @@ function drawWaiting() {
     if (e.who === who && (e.problem || !sameRole(e))) row.append(el("button", { type: "button", className: "second small", textContent: "להסיר מהרשימה", onclick() { if (confirm(`להסיר את הרישום?\n${e.name}, ${e.qty}${codeLine(e.barcode)}\nהוא לא יישלח.`)) { drop(e.uid); drawWaiting(); } } }));
     return row; })));
 }
-/** Opens the item of a refused entry with its quantity. The entry leaves the list when the new one is saved. */
-async function redo(e) { if (e.take) { basket.add({ ...e, sale_price: prices.get(e.barcode) }, e.qty); drop(e.uid); return drawWaiting(); } await open(e.barcode, true); if (item) { again = e.uid; $("qty").value = e.qty; sum(); } }
+/** Opens the item of a refused entry with its quantity. The entry leaves the list when the new one is saved. After the owner's correction the old quantity is only told, not filled in: it may already be part of the number. */
+async function redo(e) { if (e.take) { basket.add({ ...e, sale_price: prices.get(e.barcode) }, e.qty); drop(e.uid); return drawWaiting(); } await open(e.barcode, true); if (!item) return; again = e.uid; if (e.problem === "replaced") message(`קודם נרשם כאן ${e.qty}, ואחר כך מנהל החנות תיקן את הכמות. לרשום רק מה שלא נכלל בה.${codeLine(e.barcode)}`); else $("qty").value = e.qty; sum(); }
 
 let saving = null, again = null;  // the item that is being sent now; the refused entry that is recorded again
 async function save() {

@@ -2,7 +2,8 @@
 // The basket in the owner's app. Needs app.js and basket.js. Saves with the same server function as "taken from the store" (owner_take), once per item.
 function basketSay(text, good) { write($("basketLast"), text); $("basketLast").className = "picked" + (good ? "" : " missing"); $("basketLast").hidden = !text; }
 const basketBox = el("div");
-const basket = makeBasket({ box: basketBox, key: () => "basket", costs: () => !hidden, say: basketSay,
+let basketSold = null;  // the sales of 30 days, for the average profit; null when they were not read
+const basket = makeBasket({ box: basketBox, key: () => "basket", costs: () => !hidden, profit: i => gain(i, basketSold), say: basketSay,
   record(rows, place) { keepOut([...toTake(), ...rows.map(r => ({ uid: newCode(), barcode: r.barcode, name: r.name, qty: r.qty, place, at: Date.now() }))]); sendTaken(); } });
 
 // What was recorded waits here with its own code until the server has it, so a lost answer or a second try never takes anything twice.
@@ -80,12 +81,14 @@ async function basketSearch(enter) {
 }
 /** Opening the screen takes today's names, prices and costs from the catalog. Without a connection the kept ones stay. */
 screens.basket = async () => {
-  const mine = era; basketSay(""); offer("", []); $("basketFind").value = ""; basket.load(); drawToTake();
+  const mine = era; basketSay(""); offer("", []); $("basketFind").value = ""; basketSold = null; basket.load(); drawToTake();
+  const sold = averages().then(m => { if (mine !== era) return; basketSold = m; if (tab === "basket" && !basketBox.contains(document.activeElement)) basket.draw(); }, () => { /* only the average is missing */ });
   if (basket.rows.length) try { const now = await fromCatalog(basket.rows.map(r => r.barcode)); if (mine !== era) return []; basket.fresh(now); }
   catch (err) { if (err.quiet || mine !== era) throw err; basketSay("אין חיבור. המחירים כאן הם מהפעם הקודמת.", false); }
+  if (basket.rows.length) await extra(sold); if (mine !== era) return [];
   basket.draw(); return [basketBox];
 };
-addEventListener("signedout", () => { basketAsk++; clearTimeout(basketTyping); basketSay(""); offer("", []); $("basketFind").value = ""; basket.forget(); });  // nothing with a cost stays in the page
+addEventListener("signedout", () => { basketAsk++; clearTimeout(basketTyping); basketSay(""); offer("", []); $("basketFind").value = ""; basketSold = null; basket.forget(); });  // nothing with a cost stays in the page
 $("basketScan").onclick = () => { if (!codes) loadCodes(); scanner.stop(); $("basketScan").after($("camera")); scanner.start(basketScanned, true); };
 $("basketFind").oninput = () => { clearTimeout(basketTyping); basketAsk++; basketTyping = setTimeout(() => basketSearch(false), 350); };
 $("basketForm").onsubmit = e => { e.preventDefault(); clearTimeout(basketTyping); basketSearch(true); };

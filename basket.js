@@ -2,8 +2,9 @@
 const unitsText = n => { const v = Math.round(n * 1000) / 1000; return v === 1 ? "יחידה אחת" : `${v.toLocaleString("he-IL", { maximumFractionDigits: 3 })} יחידות`; };
 /** A list of items that are taken out of the store together. Used by the owner's app and by the managers' page, both with sale prices.
  *  costs(): true when costs are shown too, only in the owner's app. Costs are never kept on the phone.
+ *  profit(item): the profit of one unit as [[label, text], ...], shown together with the costs. Only the owner's app gives it.
  *  The list stays on this phone until it is recorded or cleared. box: the element it is drawn in; key(): where it is kept; record(rows, place): saves it. */
-function makeBasket({ box, key, costs = () => false, record, say }) {
+function makeBasket({ box, key, costs = () => false, profit = () => [], record, say }) {
   const num = new Intl.NumberFormat("he-IL", { maximumFractionDigits: 3 }), nis = new Intl.NumberFormat("he-IL", { style: "currency", currency: "ILS" }), cash = v => `\u2068${nis.format(v)}\u2069`;
   const round = v => Math.min(100000, Math.round(v * 1000) / 1000), amount = v => { const n = Number(v); return n > 0 && n < 1e7 ? n : 0; }, cents = (each, r) => Math.round((each || 0) * r.qty * 100 + 1e-6);
   const cost = new Map(), learn = (r, i) => { const p = i.sale_price === undefined ? i.price : i.sale_price; if (p !== undefined) r.price = p === null && i.sale_price === undefined ? null : amount(p); if (i.cost !== undefined) cost.set(r.barcode, amount(i.cost)); };  // price null, or no cost here: not known yet; 0: the catalog has none
@@ -32,7 +33,7 @@ function makeBasket({ box, key, costs = () => false, record, say }) {
     const top = el("div", { className: "top" }, el("div", {}, el("div", { className: "name", textContent: r.name }), codeRow(r.barcode)));
     top.append(el("div", { className: "key" }, sum, el("span", { textContent: r.price > 0 ? `${cash(r.price)} ליחידה` : r.price === null ? "המחיר לא נטען" : "בקטלוג" })));
     update();
-    return el("div", { className: "item" }, top, spent ? el("div", { className: "line" }, el("span", { textContent: `עלות לפני מע״מ${own > 0 ? `, ${cash(own)} ליחידה` : ""}` }), spent) : "", el("div", { className: "basketbar" }, more, qty, less, button("הסרה", "הסרה", () => { rows = rows.filter(x => x !== r); keep(); say(""); draw(); })));
+    return el("div", { className: "item" }, top, spent ? el("div", { className: "line" }, el("span", { textContent: `עלות לפני מע״מ${own > 0 ? `, ${cash(own)} ליחידה` : ""}` }), spent) : "", spent && own !== undefined && r.price !== null ? el("div", { className: "facts" }, ...profit({ barcode: r.barcode, name: r.name, cost: own, sale_price: r.price }).map(([k, v]) => el("span", {}, k + " ", el("b", { textContent: v })))) : "", el("div", { className: "basketbar" }, more, qty, less, button("הסרה", "הסרה", () => { rows = rows.filter(x => x !== r); keep(); say(""); draw(); })));
   }
   function send(place) {
     if (!rows.length || !confirm(`לרשום ${said()}, ולהוריד מהמלאי?\nלאן: ${place}`)) return;
