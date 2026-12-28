@@ -2,7 +2,7 @@
 // The basket in the owner's app. Needs app.js and basket.js. Saves with the same server function as "taken from the store" (owner_take), once per item.
 function basketSay(text, good) { $("basketLast").textContent = text; $("basketLast").className = "picked" + (good ? "" : " missing"); $("basketLast").hidden = !text; }
 const basketBox = el("div");
-const basket = makeBasket({ box: basketBox, key: () => "basket", prices: true, say: basketSay,
+const basket = makeBasket({ box: basketBox, key: () => "basket", costs: () => !hidden, say: basketSay,
   record(rows, place) { keepOut([...toTake(), ...rows.map(r => ({ uid: newCode(), barcode: r.barcode, name: r.name, qty: r.qty, place, at: Date.now() }))]); sendTaken(); } });
 
 // What was recorded waits here with its own code until the server has it, so a lost answer or a second try never takes anything twice.
@@ -45,7 +45,7 @@ addEventListener("online", sendAlone); setInterval(sendAlone, 15000); drawToTake
 
 /** These barcodes from the catalog, 100 at a time so that the address stays short. */
 async function fromCatalog(codes) {
-  const out = []; for (let i = 0; i < codes.length; i += 100) out.push(...await read(`items?select=barcode,name,sale_price&barcode=in.(${encodeURIComponent(codes.slice(i, i + 100).map(b => `"${b.replace(/["\\]/g, "\\$&")}"`).join(","))})`));
+  const out = []; for (let i = 0; i < codes.length; i += 100) out.push(...await read(`items?select=barcode,name,sale_price,cost&barcode=in.(${encodeURIComponent(codes.slice(i, i + 100).map(b => `"${b.replace(/["\\]/g, "\\$&")}"`).join(","))})`));
   return out;
 }
 let basketAsk = 0, basketTyping = 0, basketQueue = Promise.resolve();
@@ -67,24 +67,25 @@ function basketScanned(code) {
   basketQueue = basketQueue.then(async () => { if (mine !== era || tab !== "basket") return; const n = basket.added; try { if (!await basketCode(code, true)) basketSay(`הברקוד ${code} לא נמצא, ולא נוסף לרשימה.`, false); } catch (err) { basketFail(err); } scanner.told(basket.added > n); });
 }
 async function basketSearch(enter) {
-  const mine = ++basketAsk, text = $("basketFind").value.trim(), words = text.replace(/["\\,()*%_]/g, " ").trim().split(/\s+/).join("*");
+  const mine = ++basketAsk, from = era, text = $("basketFind").value.trim(), words = text.replace(/["\\,()*%_]/g, " ").trim().split(/\s+/).join("*");
   try {
     if (enter && /^[\w;.\/-]+$/.test(text) && await basketCode(text)) { if (mine === basketAsk) $("basketFind").value = ""; return; }
     if (words.length < 2) { offer("", []); if (enter && text) basketSay(`${text} לא נמצא.`, false); return; }
-    const like = encodeURIComponent(`"*${words}*"`), items = await read(`items?select=barcode,name,sale_price&or=(name.ilike.${like},barcode.like.${like})&order=name&limit=25`);
-    if (mine !== basketAsk || tab !== "basket") return;
+    const like = encodeURIComponent(`"*${words}*"`), items = await read(`items?select=barcode,name,sale_price,cost&or=(name.ilike.${like},barcode.like.${like})&order=name&limit=25`);
+    if (mine !== basketAsk || from !== era || tab !== "basket") return;
     const own = /^\d{8,}$/.test(words) && items.find(i => i.barcode === words); const others = own ? items.filter(i => alike(own.barcode).includes(i.barcode)) : []; if (own) items.splice(0, items.length, own);
     offer(items.length === 25 ? "25 התוצאות הראשונות. לחיצה מוסיפה לרשימה." : "לחיצה מוסיפה לרשימה.", items, i => { if (others.length) offer(SWAP, others, x => basket.swap(own.barcode, x)); basket.add(i); });
     if (!items.length) basketSay("לא מצאתי מוצר כזה.", false); else if ($("basketLast").classList.contains("missing")) basketSay("");
   } catch (err) { if (mine === basketAsk) basketFail(err); }
 }
-/** Opening the screen takes today's names and prices from the catalog. Without a connection the kept ones stay. */
+/** Opening the screen takes today's names, prices and costs from the catalog. Without a connection the kept ones stay. */
 screens.basket = async () => {
-  basketSay(""); offer("", []); $("basketFind").value = ""; basket.load(); drawToTake();
-  if (basket.rows.length) try { basket.fresh(await fromCatalog(basket.rows.map(r => r.barcode))); }
-  catch (err) { if (err.quiet) throw err; basketSay("אין חיבור. המחירים כאן הם מהפעם הקודמת.", false); }
+  const mine = era; basketSay(""); offer("", []); $("basketFind").value = ""; basket.load(); drawToTake();
+  if (basket.rows.length) try { const now = await fromCatalog(basket.rows.map(r => r.barcode)); if (mine !== era) return []; basket.fresh(now); }
+  catch (err) { if (err.quiet || mine !== era) throw err; basketSay("אין חיבור. המחירים כאן הם מהפעם הקודמת.", false); }
   basket.draw(); return [basketBox];
 };
+addEventListener("signedout", () => { basketAsk++; clearTimeout(basketTyping); basketSay(""); offer("", []); $("basketFind").value = ""; basket.forget(); });  // nothing with a cost stays in the page
 $("basketScan").onclick = () => { if (!codes) loadCodes(); scanner.stop(); $("basketScan").after($("camera")); scanner.start(basketScanned, true); };
 $("basketFind").oninput = () => { clearTimeout(basketTyping); basketAsk++; basketTyping = setTimeout(() => basketSearch(false), 350); };
 $("basketForm").onsubmit = e => { e.preventDefault(); clearTimeout(basketTyping); basketSearch(true); };

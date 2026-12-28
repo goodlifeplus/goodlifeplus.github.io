@@ -4,7 +4,7 @@ let manager = session.get("countManager") === "yes";  // records what is taken o
 
 const show = id => { for (const s of ["who", "find", "item"]) $(s).hidden = s !== id; $("logout").hidden = id === "who"; };
 const rpc = (name, args) => request("/rest/v1/rpc/" + name, { p_token: token, ...args });
-function leave(text) { scanner.stop(); $("basketBox").replaceChildren(); token = who = ""; session.set("countToken", ""); session.set("countWho", ""); session.set("countManager", ""); manager = false; dress(); session.set("used", ""); item = null; done = 0; $("done").textContent = 0; $("whoForm").reset(); names = new Map(); $("progressBox").hidden = $("again").hidden = true; show("who"); message([text, waiting().length ? "יש רישומים שעוד לא נשלחו. צריך להיכנס שוב כשיש קליטה." : ""].filter(Boolean).join(" ")); }
+function leave(text) { scanner.stop(); $("basketBox").replaceChildren(); token = who = ""; session.set("countToken", ""); session.set("countWho", ""); session.set("countManager", ""); manager = false; dress(); session.set("used", ""); item = null; done = 0; $("done").textContent = 0; $("whoForm").reset(); names = new Map(); prices = new Map(); $("progressBox").hidden = $("again").hidden = true; show("who"); message([text, waiting().length ? "יש רישומים שעוד לא נשלחו. צריך להיכנס שוב כשיש קליטה." : ""].filter(Boolean).join(" ")); }
 const explain = e => e.status === 401 || e.status === 403 ? leave("הכניסה נסגרה. אפשר לנסות להיכנס שוב, או לפנות למנהל החנות.") : message(e.message);
 
 /** The page as a worker sees it, or as a manager does. */
@@ -16,7 +16,7 @@ function dress() {
 $("to").append(...Object.entries(PLACES).map(([name, sub]) => el("label", {}, el("input", { type: "radio", name: "to", value: name }), el("span", {}, el("b", { textContent: name }), el("small", { textContent: sub })))));
 const whereTo = () => document.querySelector("input[name=to]:checked")?.value || "";
 
-function home() { item = null; again = null; $("me").textContent = who; $("text").value = ""; $("results").textContent = ""; show("find"); drawWaiting(); if (manager) { basket.load(); basket.draw(); } manager ? taken() : todo(); if (!names.size) loadNames(); }
+function home() { item = null; again = null; $("me").textContent = who; $("text").value = ""; $("results").textContent = ""; show("find"); drawWaiting(); if (manager) { basket.load(); reprice(); basket.draw(); } manager ? taken() : todo(); if (!names.size) loadNames(); }
 
 function fill(data) {
   item = data;
@@ -29,7 +29,7 @@ function fill(data) {
 }
 
 /** Products with a look-alike barcode, from the list on the phone. */
-const others = code => alike(code).filter(b => names.has(b)).map(b => ({ barcode: b, name: names.get(b) }));
+const others = code => alike(code).filter(b => names.has(b)).map(b => ({ barcode: b, name: names.get(b), sale_price: prices.get(b) }));
 const drawOther = () => { if (item) $("other").replaceChildren(...choices("יש עוד מוצר עם ברקוד דומה. אם הוא זה שביד, ללחוץ עליו:", others(item.barcode), i => open(i.barcode, true))); };
 
 /** Shows what the total will be, for an item that was already counted. */
@@ -43,8 +43,9 @@ function sum() {
 const devices = () => { try { return JSON.parse(memory.get("devices") || "{}"); } catch { return {}; } }, sameName = n => n.trim().replace(/\s+/g, " ").toLowerCase();
 
 /** The item list, kept while the page is open, so items are recognised without a connection. */
-let names = new Map();
-async function loadNames() { try { names = new Map(await rpc("count_names")); drawOther(); } catch { /* next time */ } }
+let names = new Map(), prices = new Map();  // prices: sale prices, only for a manager; costs are never sent to this page
+async function loadNames() { const me = token; try { const l = await rpc(manager ? "take_names" : "count_names"); if (me !== token) return; names = new Map(l); prices = new Map(manager ? l.map(([b, , p]) => [b, p]) : []); drawOther(); if (manager && reprice()) basket.draw(); } catch { /* next time */ } }
+const reprice = () => basket.fresh(basket.rows.filter(r => prices.has(r.barcode)).map(r => ({ barcode: r.barcode, name: names.get(r.barcode), sale_price: prices.get(r.barcode) })));
 const known = code => sameCode(code).find(b => names.has(b));
 scanner.known = code => names.size ? Boolean(known(code)) : null;
 
@@ -62,12 +63,12 @@ async function open(barcode, exact, scanned) {
     if (me !== token) return;
     const b = e.status === 0 ? known(barcode) : undefined;
     if (!b) return explain(e);
-    data = { barcode: b, name: names.get(b), counted: null, seen: null };
+    data = { barcode: b, name: names.get(b), counted: null, seen: null, sale_price: prices.get(b) };
     message("אין קליטה. אפשר להמשיך, וזה יישלח לבד כשתחזור.");
   }
   if (me !== token) return;  // signed out while waiting for the answer
   if (data.error) { message(`הברקוד לא נמצא: ${barcode}. אפשר לסרוק שוב, או להקליד למטה ברקוד או שם מוצר.`); return scrollTo(0, 0); }
-  if (manager) { const n = basket.added; scanned ? basket.scan(data) : basket.add(data); $("text").value = ""; const raised = basket.added > n; return $("results").replaceChildren(...choices(raised ? SWAP : MORE, others(data.barcode), i => { $("results").replaceChildren(); raised ? basket.swap(data.barcode, i) : basket.add(i); })); }
+  if (manager) { if (data.sale_price !== undefined) prices.set(data.barcode, data.sale_price); const n = basket.added; scanned ? basket.scan(data) : basket.add(data); $("text").value = ""; const raised = basket.added > n; return $("results").replaceChildren(...choices(raised ? SWAP : MORE, others(data.barcode), i => { $("results").replaceChildren(); raised ? basket.swap(data.barcode, i) : basket.add(i); })); }
   $("qty").value = ""; fill(data); $("qty").focus({ preventScroll: true }); $("item").scrollIntoView();
 }
 
@@ -96,7 +97,7 @@ function drawWaiting() {
     return row; })));
 }
 /** Opens the item of a refused entry with its quantity. The entry leaves the list when the new one is saved. */
-async function redo(e) { if (e.take) { basket.add(e, e.qty); drop(e.uid); return drawWaiting(); } await open(e.barcode, true); if (item) { again = e.uid; $("qty").value = e.qty; sum(); } }
+async function redo(e) { if (e.take) { basket.add({ ...e, sale_price: prices.get(e.barcode) }, e.qty); drop(e.uid); return drawWaiting(); } await open(e.barcode, true); if (item) { again = e.uid; $("qty").value = e.qty; sum(); } }
 
 let saving = null, again = null;  // the item that is being sent now; the refused entry that is recorded again
 async function save() {
@@ -166,8 +167,8 @@ async function taken() {
   } catch (e) { if (e.status === 401 || e.status === 403) explain(e); }
 }
 
-/** The manager's list of items that are taken together. No prices. Recorded through the same waiting list, so it also works without a connection. */
-const basket = makeBasket({ box: $("basketBox"), key: () => "basket:" + who, prices: false, say: message, async record(rows, place) {
+/** The manager's list of items that are taken together, with sale prices and no costs. Recorded through the same waiting list, so it also works without a connection. */
+const basket = makeBasket({ box: $("basketBox"), key: () => "basket:" + who, say: message, async record(rows, place) {
   const me = token;
   const l = rows.map(r => ({ uid: newCode(), who, barcode: r.barcode, name: r.name, qty: r.qty, place, take: true, at: Date.now() }));
   store([...waiting(), ...l]);

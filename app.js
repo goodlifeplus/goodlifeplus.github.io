@@ -16,7 +16,7 @@ let access = "", expires = 0, refreshing = null, tab = "today", turn = 0;
 // ---- sign in ----
 let era = 0;  // goes up at every sign-out, so an answer that arrives late cannot sign in again
 function keep(s) { access = s.access_token; expires = Date.now() + (s.expires_in - 60) * 1000; session.set("refresh", s.refresh_token); if (!session.get("used")) session.set("used", String(Date.now())); }
-function signedOut(text) { turn++; era++; refreshing = null; orderFrom = null; orderQty.clear(); $("search").value = ""; clearPicked(); $("receive").reset(); scanner.stop(); access = ""; expires = 0; session.set("refresh", ""); session.set("used", ""); $("logout").hidden = true; $("login").reset(); $("title").textContent = "כניסה"; $("app").hidden = $("nav").hidden = true; $("login").hidden = false; $("view").textContent = ""; message(text || ""); }
+function signedOut(text) { turn++; era++; refreshing = null; orderFrom = null; orderQty.clear(); $("search").value = ""; clearPicked(); $("receive").reset(); scanner.stop(); access = ""; expires = 0; session.set("refresh", ""); session.set("used", ""); $("logout").hidden = true; $("login").reset(); $("title").textContent = "כניסה"; $("app").hidden = $("nav").hidden = true; $("login").hidden = false; $("view").textContent = ""; dispatchEvent(new Event("signedout")); message(text || ""); }
 async function token() {
   if (access && Date.now() < expires) return access;
   const mine = era, gone = () => Object.assign(new Error(""), { quiet: true });
