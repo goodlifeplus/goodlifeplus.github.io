@@ -1,6 +1,6 @@
 "use strict";
 // The basket in the owner's app. Needs app.js and basket.js. Saves with the same server function as "taken from the store" (owner_take), once per item.
-function basketSay(text, good) { $("basketLast").textContent = text; $("basketLast").className = "picked" + (good ? "" : " missing"); $("basketLast").hidden = !text; }
+function basketSay(text, good) { write($("basketLast"), text); $("basketLast").className = "picked" + (good ? "" : " missing"); $("basketLast").hidden = !text; }
 const basketBox = el("div");
 const basket = makeBasket({ box: basketBox, key: () => "basket", costs: () => !hidden, say: basketSay,
   record(rows, place) { keepOut([...toTake(), ...rows.map(r => ({ uid: newCode(), barcode: r.barcode, name: r.name, qty: r.qty, place, at: Date.now() }))]); sendTaken(); } });
@@ -14,7 +14,7 @@ function drawToTake() {
   const l = toTake(); $("basketWait").hidden = $("basketLogin").hidden = !l.length; if (!l.length) return;
   $("basketLogin").textContent = `${l.length === 1 ? "רישום אחד מהסל עוד לא נשלח" : `${plain.format(l.length)} רישומים מהסל עוד לא נשלחו`}. אחרי הכניסה הם יישלחו.`;
   if (sendingTaken) return $("basketWait").replaceChildren(el("div", { className: "name", textContent: `רושם... נשארו ${plain.format(l.length)}` }));
-  $("basketWait").replaceChildren(el("div", { className: "name", textContent: `עוד לא נרשם: ${count(l.length)}. ${outHere ? "הטלפון לא מצליח לשמור את זה, אז לא לסגור את הדף." : "שמור בטלפון, ויישלח לבד כשיש קליטה."}` }), ...l.map(e => el("div", { textContent: `${e.name}: ${plain.format(e.qty)}, ${e.place}${e.problem ? `. ${e.problem}` : ""}` })),
+  $("basketWait").replaceChildren(el("div", { className: "name", textContent: `עוד לא נרשם: ${count(l.length)}. ${outHere ? "הטלפון לא מצליח לשמור את זה, אז לא לסגור את הדף." : "שמור בטלפון, ויישלח לבד כשיש קליטה."}` }), ...l.map(e => el("div", { style: "margin-top:8px" }, `${e.name}: ${plain.format(e.qty)}, ${e.place}${e.problem ? `. ${e.problem}` : ""}`, codeRow(e.barcode))),
     el("button", { type: "button", className: "wide", textContent: "לנסות שוב", onclick: () => sendTaken() }));
   if (l.some(e => e.problem)) $("basketWait").append(el("button", { type: "button", className: "wide second", textContent: "להסיר את מה שלא התקבל", onclick() { if (confirm("להסיר את הרישומים שלא התקבלו?\nהם לא יירדו מהמלאי.")) { keepOut(toTake().filter(e => !e.problem)); drawToTake(); } } }));
 }

@@ -1,10 +1,11 @@
 "use strict";
 let token = session.get("countToken"), who = session.get("countWho"), item = null, done = 0, busy = false;
+let counted = [];  // what was counted here since signing in, newest first; only in the open page
 let manager = session.get("countManager") === "yes";  // records what is taken out of the store, instead of counting; the server checks it too
 
 const show = id => { for (const s of ["who", "find", "item"]) $(s).hidden = s !== id; $("logout").hidden = id === "who"; };
 const rpc = (name, args) => request("/rest/v1/rpc/" + name, { p_token: token, ...args });
-function leave(text) { scanner.stop(); $("basketBox").replaceChildren(); token = who = ""; session.set("countToken", ""); session.set("countWho", ""); session.set("countManager", ""); manager = false; dress(); session.set("used", ""); item = null; done = 0; $("done").textContent = 0; $("whoForm").reset(); names = new Map(); prices = new Map(); $("progressBox").hidden = $("again").hidden = true; show("who"); message([text, waiting().length ? "יש רישומים שעוד לא נשלחו. צריך להיכנס שוב כשיש קליטה." : ""].filter(Boolean).join(" ")); }
+function leave(text) { scanner.stop(); $("basketBox").replaceChildren(); token = who = ""; session.set("countToken", ""); session.set("countWho", ""); session.set("countManager", ""); manager = false; dress(); session.set("used", ""); item = null; done = 0; counted = []; drawCounted(); $("done").textContent = 0; $("whoForm").reset(); names = new Map(); prices = new Map(); $("progressBox").hidden = $("again").hidden = true; show("who"); message([text, waiting().length ? "יש רישומים שעוד לא נשלחו. צריך להיכנס שוב כשיש קליטה." : ""].filter(Boolean).join(" ")); }
 const explain = e => e.status === 401 || e.status === 403 ? leave("הכניסה נסגרה. אפשר לנסות להיכנס שוב, או לפנות למנהל החנות.") : message(e.message);
 
 /** The page as a worker sees it, or as a manager does. */
@@ -21,7 +22,7 @@ function home() { item = null; again = null; $("me").textContent = who; $("text"
 function fill(data) {
   item = data;
   const had = data.counted !== null;
-  $("name").textContent = data.name; $("code").textContent = data.barcode; drawOther();
+  $("name").textContent = data.name; $("code").replaceChildren(codeRow(data.barcode)); drawOther();
   $("before").hidden = !had; sum(); for (const i of document.querySelectorAll("input[name=to]")) i.checked = false;
   $("save").textContent = manager ? "לרשום ולהוריד מהמלאי" : had ? "להוסיף לספירה" : "שמירה";
   if (had) $("before").textContent = `כבר נספר: ${Number(data.counted)}. הכמות החדשה תתווסף. (${[data.who, data.place].filter(Boolean).join(", ")}, ${data.at.slice(8, 10)}.${data.at.slice(5, 7)} ${data.at.slice(11, 16)})`;
@@ -54,7 +55,7 @@ async function open(barcode, exact, scanned) {
   message(""); again = null; if (manager) $("results").replaceChildren();
   const same = exact ? [] : twins(barcode, b => names.has(b));
   if (same.length > 1) {
-    home(); $("results").replaceChildren(...same.map(b => el("button", { type: "button", className: "wide second", textContent: `${names.get(b)} · ${b}`, onclick: () => open(b, true) })));
+    home(); $("results").replaceChildren(...same.map(b => el("button", { type: "button", className: "wide second", onclick: () => open(b, true) }, names.get(b), codeRow(b))));
     message("יש כמה מוצרים עם הברקוד הזה. לבחור למטה את מה שמחזיקים ביד."); return $("results").scrollIntoView({ block: "center" });
   }
   let data;
@@ -78,22 +79,30 @@ async function open(barcode, exact, scanned) {
 const waiting = () => { try { return JSON.parse(memory.get("waiting") || "[]"); } catch { return []; } };
 const store = l => memory.set("waiting", l.length ? JSON.stringify(l) : "");
 const drop = uid => store(waiting().filter(e => e.uid !== uid));
-const refuse = (uid, problem) => store(waiting().map(e => e.uid === uid ? { ...e, problem } : e));
+const refuse = (uid, problem) => { counted = counted.filter(c => c.uid !== uid); store(waiting().map(e => e.uid === uid ? { ...e, problem } : e)); };
 const REASONS = { old: "נרשם לפני יותר מיומיים, או לפני שהספירה הנוכחית התחילה.", not_found: "הברקוד לא נמצא בקטלוג.", bad_input: "הכמות או המקום לא תקינים." };
 const sameRole = e => Boolean(e.take) === manager;
 const mine = () => waiting().filter(e => e.who === who && sameRole(e) && !e.problem);
 const send = (e, seen) => e.take ? rpc("take_put", { p_uid: e.uid, p_barcode: e.barcode, p_qty: e.qty, p_place: e.place, p_age: (Date.now() - e.at) / 1000 }) : rpc("count_put", { p_uid: e.uid, p_barcode: e.barcode, p_qty: e.qty, p_place: e.place, p_seen: seen, p_age: (Date.now() - e.at) / 1000 });
 
+/** The last items counted here, with their barcodes. */
+function drawCounted() {
+  const w = waiting(), late = new Set(w.map(e => e.uid)); counted = counted.filter(c => !w.some(e => e.uid === c.uid && e.problem));  // refused, maybe in another window
+  const l = manager ? [] : counted; $("countedBox").hidden = !l.length;
+  $("countedList").replaceChildren(...l.map(c => el("div", { className: "item" }, el("div", { className: "top" }, el("div", {}, el("div", { className: "name", textContent: c.name }), codeRow(c.barcode), el("div", { className: "muted", textContent: [c.place, new Date(c.at).toTimeString().slice(0, 5), late.has(c.uid) ? "מחכה לקליטה" : ""].filter(Boolean).join(" · ") })), el("div", { className: "key" }, el("b", { textContent: c.qty }), el("span", { textContent: "נספר" }))))));
+}
+
 /** Everything that waits on this phone: what will be sent, and what cannot be sent now and why. */
 function drawWaiting() {
+  drawCounted();
   const all = waiting(), n = mine().length, open = Boolean($("waiting").querySelector("details[open]")); $("waiting").hidden = !all.length; if (!all.length) return $("waiting").replaceChildren();
   const stuck = all.length - n, text = [n ? `${n === 1 ? "רישום אחד מחכה" : `${n} רישומים מחכים`} בטלפון לקליטה. לא לסגור את הדף עד שיישלחו.` : "", stuck ? `${stuck === 1 ? "רישום אחד לא נשלח" : `${stuck} רישומים לא נשלחו`} וצריך לטפל בזה.` : ""].filter(Boolean).join(" ");
   const why = e => e.who !== who ? `נרשם בכניסה של ${e.who}. יישלח אחרי כניסה בשם הזה.` : !sameRole(e) ? "נרשם בתפקיד אחר, ולכן לא יישלח מכאן. להראות למנהל החנות." : e.problem ? `לא התקבל. ${REASONS[e.problem] || "השרת לא קיבל את הרישום."}` : "יישלח לבד כשתהיה קליטה.";
   const when = t => { const d = new Date(t), two = v => String(v).padStart(2, "0"); return `${two(d.getDate())}.${two(d.getMonth() + 1)} ${two(d.getHours())}:${two(d.getMinutes())}`; };
   $("waiting").replaceChildren(el("div", { textContent: text }), el("details", { open }, el("summary", { textContent: "לראות מה מחכה" }), ...all.map(e => {
-    const row = el("div", { className: "item" }, el("div", { className: "name", textContent: `${e.name}: ${e.qty}` }), el("div", { className: "muted", textContent: [e.take ? `נלקח: ${e.place}` : e.place, when(e.at), e.barcode].filter(Boolean).join(" · ") }), el("div", { textContent: why(e) }));
+    const row = el("div", { className: "item" }, el("div", { className: "name", textContent: `${e.name}: ${e.qty}` }), codeRow(e.barcode), el("div", { className: "muted", textContent: [e.take ? `נלקח: ${e.place}` : e.place, when(e.at)].filter(Boolean).join(" · ") }), el("div", { textContent: why(e) }));
     if (e.who === who && sameRole(e) && e.problem) row.append(el("button", { type: "button", className: "second small", textContent: "לרשום שוב", onclick: () => redo(e) }));
-    if (e.who === who && (e.problem || !sameRole(e))) row.append(el("button", { type: "button", className: "second small", textContent: "להסיר מהרשימה", onclick() { if (confirm(`להסיר את הרישום?\n${e.name}, ${e.qty}\nהוא לא יישלח.`)) { drop(e.uid); drawWaiting(); } } }));
+    if (e.who === who && (e.problem || !sameRole(e))) row.append(el("button", { type: "button", className: "second small", textContent: "להסיר מהרשימה", onclick() { if (confirm(`להסיר את הרישום?\n${e.name}, ${e.qty}${codeLine(e.barcode)}\nהוא לא יישלח.`)) { drop(e.uid); drawWaiting(); } } }));
     return row; })));
 }
 /** Opens the item of a refused entry with its quantity. The entry leaves the list when the new one is saved. */
@@ -106,23 +115,27 @@ async function save() {
   if (!$("qtyForm").reportValidity()) return;
   if (manager && !(Number($("qty").value) > 0)) return message("צריך לרשום כמה נלקח.");
   if (manager && !whereTo()) return message("צריך לבחור לאן נלקח.");
-  const from = item, here = () => item === from, e = { uid: newCode(), who, barcode: item.barcode, name: item.name, qty: Number($("qty").value), place: manager ? whereTo() : $("place").value, take: manager, at: Date.now() }, seen = item.seen, old = again;
+  const me = token, from = item, here = () => item === from, e = { uid: newCode(), who, barcode: item.barcode, name: item.name, qty: Number($("qty").value), place: manager ? whereTo() : $("place").value, take: manager, at: Date.now() }, seen = item.seen, old = again;
   store([...waiting(), e]);
-  const stored = waiting().some(x => x.uid === e.uid), saved = () => { if (old) drop(old); $("done").textContent = ++done; };
+  const stored = waiting().some(x => x.uid === e.uid), saved = d => { if (old) drop(old); $("done").textContent = ++done; if (!e.take) counted = [{ ...e, barcode: d?.barcode || e.barcode, name: d?.name || e.name }, ...counted].slice(0, 30); };
   if (busy) {  // an earlier one is still on its way
     if (!stored) return message("הרישום הקודם עוד נשלח. ללחוץ שוב בעוד רגע.");
-    saved(); message(`נשמר בטלפון: ${e.name}, ${e.qty}. יישלח מיד אחרי הרישום הקודם.`, true); return home();
+    saved(); message(`נשמר בטלפון: ${e.name}, ${e.qty}. יישלח מיד אחרי הרישום הקודם.${codeLine(e.barcode)}`, true); return home();
   }
+  const later = () => { busy = false; saving = null; drawWaiting(); if (token) flush(true); };
   busy = true; saving = from; message("שומר...", true);
   try {
-    const data = await send(e, seen); drop(e.uid);
-    if (data.error === "changed") { if (here()) fill(data); message(`${e.name} נספר עכשיו גם בטלפון אחר, ולא נשמר מכאן. אם זה מקום אחר, ${here() ? "ללחוץ שוב כדי להוסיף" : "לסרוק ולרשום שוב"}.`); }
-    else if (data.error) message(`לא נשמר: ${e.name}, ${e.qty}. ${REASONS[data.error] || "כדאי לנסות שוב."}`);
-    else { saved(); message(e.take ? `נרשם: ${data.name}, ${e.qty}, ${e.place}` : `נשמר: ${data.name}, סה״כ ${Number(data.counted)}`, true); if (here()) { home(); if (e.take) scrollTo(0, 0); } }
+    const data = await send(e, seen);
+    if (token !== me) { if (data.error) refuse(e.uid, data.error); else { drop(e.uid); if (old) drop(old); } return later(); }  // someone else may be signed in now
+    drop(e.uid);
+    if (data.error === "changed") { if (here()) fill(data); message(`${e.name} נספר עכשיו גם בטלפון אחר, ולא נשמר מכאן. אם זה מקום אחר, ${here() ? "ללחוץ שוב כדי להוסיף" : "לסרוק ולרשום שוב"}.${codeLine(e.barcode)}`); }
+    else if (data.error) message(`לא נשמר: ${e.name}, ${e.qty}. ${REASONS[data.error] || "כדאי לנסות שוב."}${codeLine(e.barcode)}`);
+    else { saved(data); message(e.take ? `נרשם: ${data.name}, ${e.qty}, ${e.place}` : `נשמר: ${data.name}, סה״כ ${Number(data.counted)}${codeLine(data.barcode)}`, true); if (here()) { home(); if (e.take) scrollTo(0, 0); } }
   } catch (err) {
+    if (token !== me) { if (old && stored) drop(old); return later(); }  // it stays on the phone for the one who counted
     const signedOut = err.status === 401 || err.status === 403, refused = err.status >= 400 && err.status < 500 && !signedOut;
     if (stored && signedOut) { if (old) drop(old); explain(err); }  // kept on the phone, sent after the next sign-in
-    else if (stored && !refused) { saved(); message(`אין קליטה. נשמר בטלפון: ${e.name}, ${e.qty}. יישלח לבד.`, true); if (here()) home(); }
+    else if (stored && !refused) { saved(); message(`אין קליטה. נשמר בטלפון: ${e.name}, ${e.qty}. יישלח לבד.${codeLine(e.barcode)}`, true); if (here()) home(); }
     else { drop(e.uid); explain(err); if (!err.status) message("אין חיבור, ולא נשמר. כדאי לנסות שוב."); }
   }
   busy = false; saving = null; drawWaiting();
@@ -135,17 +148,19 @@ async function flush(quiet) {
   busy = true; let sent = 0; const failed = [], me = token;
   for (const e of mine()) {
     if (token !== me) break;
-    try { const r = await send(e, null); if (r.error) { refuse(e.uid, r.error); failed.push(e.name); } else { drop(e.uid); sent++; } }
+    try { const r = await send(e, null); if (r.error) { refuse(e.uid, r.error); failed.push(e.name); } else { drop(e.uid); sent++; counted = counted.map(c => c.uid === e.uid ? { ...c, barcode: r.barcode || c.barcode, name: r.name || c.name } : c); } }
     catch (err) {
+      if (token !== me) break;
       if (err.status === 401 || err.status === 403) { explain(err); break; }
       if (!(err.status >= 400 && err.status < 500) || err.status === 408 || err.status === 429) break;  // no connection, or the server is busy: later
       refuse(e.uid, "refused"); failed.push(e.name);
     }
   }
-  busy = false; drawWaiting();
+  busy = false; drawWaiting(); if (token !== me) return;
   if (failed.length) message(`לא התקבלו: ${failed.join(", ")}. הם שמורים ברשימה למעלה.`);
   else if (sent && token) { if (quiet !== true) message(sent === 1 ? "הרישום שחיכה נשלח." : `${sent} רישומים שחיכו נשלחו.`, true); manager ? taken() : todo(); }
 }
+addEventListener("storage", e => { if (e.key === "waiting" || e.key === null) drawWaiting(); });  // another window of this phone sent or refused something
 addEventListener("online", () => flush()); setInterval(() => flush(), 15000);
 
 /** Progress, and items the owner asked to count again. */
@@ -154,7 +169,7 @@ async function todo() {
     const t = await rpc("count_todo"), p = t.total ? t.counted / t.total * 100 : 0;
     $("bar").value = p; $("progress").textContent = `${t.counted.toLocaleString("he-IL")} מתוך ${t.total.toLocaleString("he-IL")} מוצרים נספרו`; $("progressBox").hidden = false;
     $("again").hidden = !t.recount.length;
-    $("againList").replaceChildren(...t.recount.map(i => el("button", { type: "button", className: "wide second", textContent: i.name, onclick: () => open(i.barcode, true) })));
+    $("againList").replaceChildren(...t.recount.map(i => el("button", { type: "button", className: "wide second", onclick: () => open(i.barcode, true) }, i.name, codeRow(i.barcode))));
   } catch (e) { if (e.status === 401 || e.status === 403) explain(e); }
 }
 
@@ -163,7 +178,7 @@ async function taken() {
   try {
     const rows = (await rpc("take_list")).slice(0, 30); if (!manager) return;
     $("takenBox").hidden = !rows.length;
-    $("takenList").replaceChildren(...rows.map(r => el("div", { className: "item" }, el("div", { className: "top" }, el("div", {}, el("div", { className: "name", textContent: r.name }), el("div", { className: "muted", textContent: `${r.who} · ${r.at.slice(8, 10)}.${r.at.slice(5, 7)} ${r.at.slice(11, 16)}` })), el("div", { className: "key" }, el("b", { textContent: Number(r.qty) }), el("span", { textContent: r.place }))))));
+    $("takenList").replaceChildren(...rows.map(r => el("div", { className: "item" }, el("div", { className: "top" }, el("div", {}, el("div", { className: "name", textContent: r.name }), codeRow(r.barcode), el("div", { className: "muted", textContent: `${r.who} · ${r.at.slice(8, 10)}.${r.at.slice(5, 7)} ${r.at.slice(11, 16)}` })), el("div", { className: "key" }, el("b", { textContent: Number(r.qty) }), el("span", { textContent: r.place }))))));
   } catch (e) { if (e.status === 401 || e.status === 403) explain(e); }
 }
 
@@ -207,12 +222,12 @@ $("typeForm").onsubmit = async e => {
   if (/^\d+$/.test(text) || known(text)) return open(text);  // some barcodes have letters
   try {
     const items = await rpc("count_search", { p_text: text });
-    $("results").replaceChildren(...items.map(i => el("button", { type: "button", className: "wide second", textContent: i.name, onclick: () => open(i.barcode, true) })));
+    $("results").replaceChildren(...items.map(i => el("button", { type: "button", className: "wide second", onclick: () => open(i.barcode, true) }, i.name, codeRow(i.barcode))));
     if (!items.length) message("לא נמצא מוצר בשם הזה.");
   } catch (err) {
     if (err.status !== 0 || !names.size) return explain(err);
     const words = text.toLowerCase().split(/\s+/), found = [...names].filter(([, n]) => words.every(x => n.toLowerCase().includes(x))).slice(0, 25);
-    $("results").replaceChildren(...found.map(([b, n]) => el("button", { type: "button", className: "wide second", textContent: n, onclick: () => open(b, true) })));
+    $("results").replaceChildren(...found.map(([b, n]) => el("button", { type: "button", className: "wide second", onclick: () => open(b, true) }, n, codeRow(b))));
     message(found.length ? "אין קליטה. מחפש ברשימה ששמורה בטלפון." : "אין קליטה, ולא נמצא מוצר בשם הזה.");
   }
 };

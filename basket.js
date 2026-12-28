@@ -29,7 +29,7 @@ function makeBasket({ box, key, costs = () => false, record, say }) {
     const less = button("−", "פחות", () => set(Math.max(1, r.qty - 1))), more = button("+", "עוד", () => set(r.qty + 1));
     qty.oninput = () => { const v = round(Number(qty.value)); if (v > 0) { r.qty = v; update(); } };
     qty.onchange = () => { qty.value = r.qty; };
-    const top = el("div", { className: "top" }, el("div", {}, el("div", { className: "name", textContent: r.name }), el("div", { className: "muted", textContent: r.barcode })));
+    const top = el("div", { className: "top" }, el("div", {}, el("div", { className: "name", textContent: r.name }), codeRow(r.barcode)));
     top.append(el("div", { className: "key" }, sum, el("span", { textContent: r.price > 0 ? `${cash(r.price)} ליחידה` : r.price === null ? "המחיר לא נטען" : "בקטלוג" })));
     update();
     return el("div", { className: "item" }, top, spent ? el("div", { className: "line" }, el("span", { textContent: `עלות לפני מע״מ${own > 0 ? `, ${cash(own)} ליחידה` : ""}` }), spent) : "", el("div", { className: "basketbar" }, more, qty, less, button("הסרה", "הסרה", () => { rows = rows.filter(x => x !== r); keep(); say(""); draw(); })));
@@ -58,7 +58,7 @@ function makeBasket({ box, key, costs = () => false, record, say }) {
       const row = rows.find(r => r.barcode === i.barcode) || { barcode: i.barcode, name: i.name || i.barcode, price: null, qty: 0 };
       learn(row, i); added++; row.qty = round(row.qty + qty); rows = [row, ...rows.filter(r => r !== row)]; keep(); draw();
       session.set("used", String(Date.now()));  // scanning without touching the screen is also use
-      say(`ברשימה: ${row.name}, כמות ${num.format(row.qty)}`, true);
+      say(`ברשימה: ${row.name}, כמות ${num.format(row.qty)}${codeLine(row.barcode)}`, true);
     },
     /** From the camera. A product that is already in the list is not raised: only a person knows if there is really one more. */
     scan(i) {
@@ -66,7 +66,7 @@ function makeBasket({ box, key, costs = () => false, record, say }) {
       const before = [row.price, costOf(row)].join(); learn(row, i);
       if (rows[0] !== row || before !== [row.price, costOf(row)].join()) { rows = [row, ...rows.filter(r => r !== row)]; keep(); draw(); }
       session.set("used", String(Date.now()));
-      say(`${row.name} כבר ברשימה, כמות ${num.format(row.qty)}. לא נוסף עוד אחד. אם יש עוד, ללחוץ על +.`, false);
+      say(`${row.name} כבר ברשימה, כמות ${num.format(row.qty)}. לא נוסף עוד אחד. אם יש עוד, ללחוץ על +.${codeLine(row.barcode)}`, false);
     },
     get added() { return added; },
     /** At sign-out: costs leave the memory of the page and the screen. The list itself stays on the phone. */
@@ -85,4 +85,4 @@ function makeBasket({ box, key, costs = () => false, record, say }) {
 const SWAP = "יש עוד מוצר עם ברקוד דומה. אם הוא זה שביד, לחיצה מחליפה יחידה אחת:", MORE = "יש עוד מוצר עם ברקוד דומה. אם הוא זה שביד, לחיצה מוסיפה אותו:";
 /** Buttons to choose one of several items. */
 const choices = (title, items, pick) => items.length ? [el("p", { className: "muted", textContent: title }), ...items.map(i => el("button", { type: "button", className: "menu", onclick: e => { if (e.currentTarget.isConnected) pick(i); } },
-  el("div", { className: "grow" }, el("div", { className: "name", textContent: i.name || i.barcode }), el("div", { className: "muted", textContent: i.barcode })), i.side ? el("b", { textContent: i.side }) : ""))] : [];
+  el("div", { className: "grow" }, el("div", { className: "name", textContent: i.name || i.barcode }), codeRow(i.barcode)), i.side ? el("b", { textContent: i.side }) : ""))] : [];

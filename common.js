@@ -21,7 +21,16 @@ function autoSignOut(signedIn, leave, awayMinutes) {
   return () => atLoad;
 }
 
-function message(text, good) { const m = $("msg"); m.textContent = text; m.className = good ? "good" : "bad"; m.hidden = !text; }
+/** A barcode inside other text: always from left to right, and without marks that could turn the text around it. */
+const cleanCode = b => String(b).replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u2028-\u202e\u2066-\u2069]/g, "");
+const codeText = b => `\u2066${cleanCode(b)}\u2069`;
+/** The barcode line under the name of a product, the same on every screen. */
+const codeRow = b => b ? el("div", { className: "code" }, "ברקוד: ", el("bdi", { dir: "ltr", textContent: cleanCode(b) })) : "";
+/** The barcode on a line of its own under a message, always written from left to right. */
+const codeLine = b => b ? `\nברקוד: ${codeText(b)}` : "";
+/** Puts a text on the screen. Each barcode in it is a piece of its own, so copying it gives the barcode without the direction marks. */
+const write = (box, text) => box.replaceChildren(...String(text || "").split(/\u2066([^\u2066\u2069]*)\u2069/).map((s, i) => i % 2 ? el("bdi", { dir: "ltr", textContent: s }) : s));
+function message(text, good) { const m = $("msg"); write(m, text); m.className = good ? "good" : "bad"; m.hidden = !text; }
 
 /** One call that never waits forever: no answer in 20 seconds is the same as no connection (.status 0). */
 async function timed(url, options) {
