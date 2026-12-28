@@ -2,7 +2,7 @@
 // The basket in the owner's app. Needs app.js and basket.js. Saves with the same server function as "taken from the store" (owner_take), once per item.
 function basketSay(text, good) { write($("basketLast"), text); $("basketLast").className = "picked" + (good ? "" : " missing"); $("basketLast").hidden = !text; }
 const basketBox = el("div");
-let basketSold = null;  // the sales of 30 days, for the average profit; null when they were not read
+let basketSold = null;  // the sales of this month, for the average profit; null when they were not read
 const basket = makeBasket({ box: basketBox, key: () => "basket", costs: () => !hidden, profit: i => gain(i, basketSold), say: basketSay,
   record(rows, place) { keepOut([...toTake(), ...rows.map(r => ({ uid: newCode(), barcode: r.barcode, name: r.name, qty: r.qty, place, at: Date.now() }))]); sendTaken(); } });
 

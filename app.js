@@ -130,6 +130,27 @@ const SECRET = new Set(["", "מכירות", "עלות", "עלות לפני מע�
 const visible = pairs => hidden ? pairs.filter(([k]) => !SECRET.has(k)) : pairs;
 /** The day in the store now, also on a phone that is set to another place. */
 const storeDay = () => new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Jerusalem", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+/** The first and the last day of a date button. A week is Sunday to Saturday; this week and this month end on the given day. */
+function period(name, day) {
+  const sunday = shift(day, -new Date(day + "T12:00:00").getDay()), first = day.slice(0, 8) + "01", before = shift(first, -1);
+  return { today: [day, day], week: [sunday, day], lastWeek: [shift(sunday, -7), shift(sunday, -1)], month: [first, day], lastMonth: [before.slice(0, 8) + "01", before] }[name];
+}
+let chosen = null;  // the date button that was pressed, and the day it was pressed: { name, day }
+const fits = (name, day) => period(name, day).join() === `${$("from").value},${$("to").value}`;
+function choose(name) { const day = storeDay(); [$("from").value, $("to").value] = period(name, day); chosen = { name, day }; }
+/** Marks the button that the dates belong to. After midnight the dates of a pressed button move on; dates that were typed by hand stay. */
+function markPeriod() {
+  if (chosen && !daily(tab)) { if (!fits(chosen.name, chosen.day)) chosen = null; else if (chosen.day !== storeDay()) choose(chosen.name); }
+  const day = storeDay(), on = chosen && fits(chosen.name, day) ? chosen.name : ["today", "month", "week", "lastMonth", "lastWeek"].find(n => fits(n, day));
+  for (const b of $("range").querySelectorAll("[data-period]")) b.setAttribute("aria-pressed", b.dataset.period === on);
+}
+/** Says so when the chosen dates begin before the first sale that is kept here. */
+async function sinceWhen(from) {
+  const [d] = await read("deals?select=at&order=at.asc&limit=1"), day = d?.at.slice(0, 10);
+  return day && from < day ? [note(`יש נתוני מכירות רק מ-${short(day)}.${day.slice(0, 4)}.`)] : [];
+}
+/** The name of the month of a day, with the year when it is not this year. */
+const monthName = day => new Date(day + "T12:00:00").toLocaleDateString("he-IL", day.slice(0, 4) === storeDay().slice(0, 4) ? { month: "long" } : { month: "long", year: "numeric" });
 /** A profit or a loss of one unit, and its part of the price before VAT. */
 const ofPrice = (left, part) => `${money(Math.abs(left))}${part === null ? "" : ` (${percent(Math.abs(part) * 100)} מהמחיר לפני מע״מ)`}`;
 /** What one unit leaves by the catalog: the price before VAT less the cost. No row for the general department, or when the prices were not read. */
@@ -140,10 +161,10 @@ function unitProfit(i) {
   const net = i.sale_price / VAT, left = Math.round((net - i.cost) * 1e6) / 1e6;
   return [[left < 0 ? "הפסד ליחידה" : "רווח ליחידה", ofPrice(left, left / net)]];
 }
-/** What one unit really left on average in the last 30 days, after promotions, discounts and returns. sold: from averages(), or null when it was not read. */
+/** What one unit really left on average in one month, after promotions, discounts and returns. sold: from averages(), or null when it was not read. */
 function averageProfit(i, sold) {
   if (!i || !sold || isGeneral(i)) return [];
-  const s = sold.get(i.barcode), AVERAGE = "ממוצע אחרי מבצעים", since = `מאז ${short(sold.from)}`, none = why => [[`רווח ${AVERAGE}`, why]];
+  const s = sold.get(i.barcode), AVERAGE = "ממוצע אחרי מבצעים", since = `ב${monthName(sold.from)}`, none = why => [[`רווח ${AVERAGE}`, why]];
   if (!s) return none(`לא נמכר ${since}`);
   if (Math.abs(s.qty) < 0.0005) return none(`אין, לא נמכר או שהכל הוחזר ${since}`);
   if (s.qty < 0) return none(`אין, הוחזר יותר ממה שנמכר ${since}`);
@@ -151,14 +172,14 @@ function averageProfit(i, sold) {
   return [[`${s.profit < 0 ? "הפסד" : "רווח"} ${AVERAGE}`, `${ofPrice(s.profit / s.qty, s.net > 0 ? s.profit / s.net : null)}, נמכרו ${plain.format(s.qty)} ${since}`]];
 }
 const gain = (i, sold) => [...unitProfit(i), ...averageProfit(i, sold)];
-let soldAsk = null;  // the sums of 30 days are kept for a minute, so scanning one product after another does not ask again
+let soldAsk = null;  // the sums of the month are kept for a minute, so scanning one product after another does not ask again
 addEventListener("signedout", () => { soldAsk = null; });
-/** Sales of 30 days of the store by barcode; .from is the first day. null while profit is hidden. */
-async function averages() {
+/** Sales by barcode in the month of the given day, up to today; .from is the first of the month. null while profit is hidden. */
+async function averages(of = storeDay()) {
   if (hidden) return null;
-  const day = storeDay();
-  if (!soldAsk || soldAsk.era !== era || soldAsk.day !== day || Date.now() - soldAsk.at > 60000) {
-    const from = shift(day, -29), ask = soldAsk = { era, day, at: Date.now(), rows: rpc("sales_by_item", { p_from: from, p_to: day }).then(rows => Object.assign(new Map(rows.map(r => [r.barcode, r])), { from })) };
+  const day = storeDay(), from = (of.length === 10 && of < day ? of : day).slice(0, 8) + "01", [, end] = period("lastMonth", shift(from, 31)), to = end < day ? end : day;
+  if (!soldAsk || soldAsk.era !== era || soldAsk.day !== day || soldAsk.from !== from || Date.now() - soldAsk.at > 60000) {
+    const ask = soldAsk = { era, day, from, at: Date.now(), rows: rpc("sales_by_item", { p_from: from, p_to: to }).then(rows => Object.assign(new Map(rows.map(r => [r.barcode, r])), { from })) };
     ask.rows.catch(() => { if (soldAsk === ask) soldAsk = null; });
   }
   return soldAsk.rows;
@@ -297,12 +318,13 @@ const screens = {
   async items() {
     const words = searchWords();
     if (words) return search(words);
-    const [rows, prices, sold] = await Promise.all([rpc("sales_by_item", { p_from: $("from").value, p_to: $("to").value }), grouped ? new Map() : extra(catalogPrices()), grouped ? new Map() : extra(averages())]);
-    if (!rows.length) return [note("אין מכירות בתאריכים האלה.")];
-    const t = totals(rows), out = [hero("מכירות כולל מע״מ", money(t.revenue)), tiles([["עלות", money(t.cost)], ["רווח גולמי", money(t.profit)], ["אחוז רווח", margin(t)], ...(t.estimated ? [["מזה רווח משוער", money(t.estimated)]] : [])]), generalSwitch()];
+    const [rows, prices, sold, since] = await Promise.all([rpc("sales_by_item", { p_from: $("from").value, p_to: $("to").value }), grouped ? new Map() : extra(catalogPrices()), grouped ? new Map() : extra(averages($("to").value)), extra(sinceWhen($("from").value))]);
+    if (!rows.length) return [...since || [], note("אין מכירות בתאריכים האלה.")];
+    const t = totals(rows), out = [...since || [], hero("מכירות כולל מע״מ", money(t.revenue)), tiles([["עלות", money(t.cost)], ["רווח גולמי", money(t.profit)], ["אחוז רווח", margin(t)], ...(t.estimated ? [["מזה רווח משוער", money(t.estimated)]] : [])]), generalSwitch()];
     if (t.estimated && !hidden) out.push(el("p", { className: "muted", textContent: ESTIMATED }));
     if (t.missing && !hidden) out.push(note(MISSING));
     out.push(...lacking(prices, sold));
+    if (!grouped && sold?.from && $("from").value.slice(0, 7) !== sold.from.slice(0, 7)) out.push(el("p", { className: "muted", textContent: `התאריכים הם מיותר מחודש אחד. הרווח הממוצע ליד כל מוצר הוא רק של ${monthName(sold.from)}.` }));
     if (grouped) {
       const groups = [...groupBySupplier(rows)].map(([name, list]) => ({ name, ...totals(list) })).sort((a, b) => b.revenue - a.revenue);
       out.push(list(groups, g => entry(g.name, "", "", [["מכירות", money(g.revenue)], ["עלות", money(g.cost)], ["רווח", money(g.profit)], ...(g.estimated ? [["מזה משוער", money(g.estimated)]] : []), ["", margin(g)]])));
@@ -390,15 +412,15 @@ const screens = {
   async costs() {
     if (hidden) return [note("העלויות מוסתרות עכשיו. כדי לראות אותן, מדליקים את המתג במסך \"היום\".")];
     const today = storeDay(), page = n => read(`items?select=barcode,name,supplier_id,cost,sale_price&order=barcode&limit=1000&offset=${n * 1000}`);
-    const [sales, suppliers, changed] = await Promise.all([rpc("sales_by_item", { p_from: shift(today, -29), p_to: today }), read("suppliers?select=id,name"), rpc("cost_changes")]), items = [], past = this.pastCosts(changed);
+    const [sales, suppliers, changed, sold] = await Promise.all([rpc("sales_by_item", { p_from: shift(today, -29), p_to: today }), read("suppliers?select=id,name"), rpc("cost_changes"), extra(averages())]), items = [], past = this.pastCosts(changed);
     for (let n = 0, part; n < 50; n++) { part = await page(n); items.push(...part); if (part.length < 1000) break; }
-    const by = Object.assign(new Map(sales.map(s => [s.barcode, s])), { from: shift(today, -29) }), names = new Map(suppliers.map(s => [s.id, s.name])), groups = costCheck(items, by);
+    const by = new Map(sales.map(s => [s.barcode, s])), names = new Map(suppliers.map(s => [s.id, s.name])), groups = costCheck(items, by);
     const rows = groups.flatMap(g => g.rows);
     if (!rows.length) return [note("לא מצאתי עלויות שנראות לא נכונות."), ...past];
-    return [el("p", { className: "muted", textContent: "אלה מוצרים שהעלות שלהם נראית לי חשודה. רק מי שמכיר את מחיר הקנייה יודע אם יש טעות. מתקנים את העלות באביב, והאפליקציה תתעדכן משם למכירות הבאות. הרווח של מכירות שכבר היו נשאר לפי העלות שהייתה אז, אלא אם לוחצים כאן \"לתקן גם מכירות מהעבר\"." }), ...past,
+    return [el("p", { className: "muted", textContent: "אלה מוצרים שהעלות שלהם נראית לי חשודה. רק מי שמכיר את מחיר הקנייה יודע אם יש טעות. מתקנים את העלות באביב, והאפליקציה תתעדכן משם למכירות הבאות. הרווח של מכירות שכבר היו נשאר לפי העלות שהייתה אז, אלא אם לוחצים כאן \"לתקן גם מכירות מהעבר\"." }), ...lacking(sold), ...past,
       tiles([["מוצרים לבדיקה", plain.format(rows.length)], ["מהם נמכרו ב-30 יום", plain.format(rows.filter(r => r.qty > 0).length)]]),
       ...groups.filter(g => g.rows.length).map((g, i) => { const body = list(g.rows, r => entry(r.name || "בלי שם", r.barcode, names.get(r.supplier_id), [["עלות לפני מע״מ", r.cost > 0 ? money(r.cost) : "לא רשומה"], ["מחיר כולל מע״מ", r.sale_price > 0 ? money(r.sale_price) : "לא רשום"],
-        ...(r.sale_price > 0 ? [["מחיר לפני מע״מ", money(r.net)]] : []), ...(r.cost > 0 && r.sale_price > 0 ? gain(r, by) : []), ["נמכר ב-30 יום", plain.format(r.qty)], ...(r.qty > 0 && r.cost > 0 ? [[r.profit < 0 ? "הפסד ב-30 יום" : "רווח ב-30 יום", money(Math.abs(r.profit))]] : r.qty > 0 ? [["מכירות ב-30 יום", money(r.revenue)]] : [])]));
+        ...(r.sale_price > 0 ? [["מחיר לפני מע״מ", money(r.net)]] : []), ...(r.cost > 0 && r.sale_price > 0 ? gain(r, sold) : []), ["נמכר ב-30 יום", plain.format(r.qty)], ...(r.qty > 0 && r.cost > 0 ? [[r.profit < 0 ? "הפסד ב-30 יום" : "רווח ב-30 יום", money(Math.abs(r.profit))]] : r.qty > 0 ? [["מכירות ב-30 יום", money(r.revenue)]] : [])]));
         const d = el("details", { className: "card alert", open: i === 0 }, el("summary", {}, el("b", { textContent: g.title }), el("span", { textContent: count(g.rows.length) })), el("p", { textContent: g.why }), body); d.dataset.key = g.title; body.classList.remove("card"); return d; })];
   },
   async count() {
@@ -512,12 +534,13 @@ function bySupplier(rows) {
 /** silent: new numbers on the same screen, without "loading" and without touching the camera or messages. */
 async function draw(keepMessage, silent) {
   const mine = ++turn;
+  markPeriod();
   if (!silent) { scanner.stop(); if (!keepMessage) message(""); }
   $("title").textContent = TITLES[tab];
   for (const b of $("nav").children) b.dataset.tab === (["unsold", "workers", "taken", "log", "count", "costs"].includes(tab) ? "more" : tab === "receipts" ? "today" : tab) ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current");
   $("range").hidden = ["basket", "stock", "workers", "log", "more", "order", "unsold", "count", "costs"].includes(tab) || (tab === "items" && Boolean(searchWords())); $("moreTools").hidden = tab !== "more"; $("range").classList.toggle("one", daily(tab)); $("workerTools").hidden = tab !== "workers"; $("toBox").hidden = daily(tab); $("fromText").textContent = daily(tab) ? `יום ${weekday($("from").value)}` : "מתאריך"; $("stockTools").hidden = tab !== "stock";
-  $("range").querySelectorAll("[data-days]").forEach(b => { b.hidden = daily(tab) && b.dataset.days !== "1"; });
-  $("prev").hidden = $("next").hidden = !daily(tab); $("next").disabled = $("from").value >= iso(new Date());
+  $("range").querySelectorAll("[data-period]").forEach(b => { b.hidden = daily(tab) && b.dataset.period !== "today"; });
+  $("prev").hidden = $("next").hidden = !daily(tab); $("next").disabled = $("from").value >= storeDay();
   $("basketTools").hidden = tab !== "basket"; $("itemTools").hidden = tab !== "items"; $("sortBox").hidden = tab !== "items" || hidden || grouped || Boolean(searchWords()); $("groups").hidden = Boolean(searchWords());
   $("filters").hidden = !["unsold", "stock", "order"].includes(tab); $("supplierBox").hidden = tab === "order"; $("stateBox").hidden = tab !== "stock"; $("unsoldBox").hidden = tab !== "unsold"; $("targetBox").hidden = tab !== "order";
   if (!silent) $("view").replaceChildren(el("p", { className: "muted", textContent: "טוען..." }));
@@ -534,7 +557,7 @@ async function draw(keepMessage, silent) {
   } catch (e) { if (mine === turn && !e.quiet && !silent) { $("view").textContent = ""; message(e.message || "הייתה תקלה."); } }
 }
 
-function start() { const today = iso(new Date()); $("from").value = $("to").value = today; $("login").hidden = true; $("app").hidden = $("nav").hidden = $("logout").hidden = false; draw(); }
+function start() { const today = storeDay(); chosen = null; $("from").value = $("to").value = today; $("login").hidden = true; $("app").hidden = $("nav").hidden = $("logout").hidden = false; draw(); }
 
 // ---- actions ----
 $("login").onsubmit = async e => {
@@ -553,7 +576,7 @@ async function signOut(text) {
 }
 $("logout").onclick = () => signOut();
 const expired = autoSignOut(() => session.get("refresh"), signOut, 5);
-function go(t) { if (daily(tab) && !daily(t) && $("from").value === $("to").value) { $("to").value = iso(new Date()); $("from").value = shift($("to").value, -29); } if (daily(t) && !daily(tab)) $("from").value = $("to").value = iso(new Date()); tab = t; orderFrom = null; scrollTo(0, 0); draw(); }
+function go(t) { if (daily(tab) && !daily(t) && $("from").value === $("to").value) choose("month"); if (daily(t) && !daily(tab)) $("from").value = $("to").value = storeDay(); tab = t; orderFrom = null; scrollTo(0, 0); draw(); }
 $("nav").onclick = $("moreTools").onclick = $("openLog").onclick = $("openTaken").onclick = $("openCount").onclick = e => { const t = e.target.closest("[data-tab]")?.dataset.tab; if (t) go(t); };
 $("prev").onclick = $("next").onclick = e => { $("from").value = $("to").value = shift($("from").value, e.currentTarget.id === "prev" ? -1 : 1); draw(); };
 let typing = 0;
@@ -561,15 +584,16 @@ $("search").oninput = () => { clearTimeout(typing); typing = setTimeout(() => { 
 $("sort").onchange = () => draw();
 $("groups").onclick = e => { if (!e.target.dataset.by) return; grouped = e.target.dataset.by === "supplier"; for (const b of $("groups").children) b.setAttribute("aria-pressed", b === e.target); draw(); };
 $("range").onsubmit = e => e.preventDefault();
-$("range").onchange = () => { if (!$("from").value || !$("to").value) return; if (daily(tab)) $("to").value = $("from").value; if ($("from").value > $("to").value) return message("התאריך הראשון צריך להיות לפני השני."); draw(); };
-$("range").onclick = e => { const n = Number(e.target.dataset.days); if (!n) return; $("to").value = iso(new Date()); $("from").value = shift($("to").value, 1 - n); draw(); };
+$("range").onchange = () => { if (!$("from").value || !$("to").value) return; if (daily(tab)) $("to").value = $("from").value; if ($("from").value > $("to").value) return message("התאריך הראשון צריך להיות לפני השני."); chosen = null; draw(); };
+$("range").onclick = e => { const name = e.target.dataset.period; if (!name) return; choose(name); draw(); };
 $("filters").onchange = () => draw();
 $("refresh").onclick = () => { soldAsk = null; draw(); };
 // The sales screen keeps itself up to date: every 2 minutes, and when coming back to the app.
-let lastDay = iso(new Date());
+let lastDay = storeDay();
 function refreshSales() {
-  const now = iso(new Date());
-  if (document.hidden || !session.get("refresh") || $("app").hidden || !daily(tab)) return;
+  const now = storeDay();
+  if (document.hidden || !session.get("refresh") || $("app").hidden) return;
+  if (!daily(tab)) { if (chosen && chosen.day !== now && !$("range").hidden) draw(true, true); return; }
   if ($("from").value === lastDay) $("from").value = $("to").value = now;
   lastDay = now;
   if ($("from").value === now) draw(true, true);
